@@ -22,7 +22,9 @@ function createMocks() {
         findUnique: jest.fn(),
         deleteMany: jest.fn(),
       },
-      offer: { findMany: jest.fn().mockResolvedValue([{ id: 1 }]) },
+      offer: {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, inStock: true }]),
+      },
       $queryRaw: jest.fn(),
       product: {
         findMany: jest.fn(),
@@ -261,11 +263,22 @@ describe('Alerts', () => {
   });
 
   describe('general alerts', () => {
+    it('does not notify general subscribers about a drop on an unavailable offer', async () => {
+      givenAlert({ productId: null });
+      mocks.prisma.product.findMany.mockResolvedValue([
+        { id: 1, name: 'Unavailable', offers: [{ id: 1, inStock: false }] },
+      ]);
+      mocks.prisma.$queryRaw.mockResolvedValue(prices(80, 100));
+
+      expect((await evaluation.checkAlerts()).triggeredCount).toBe(0);
+      expect(mocks.outbox.enqueue).not.toHaveBeenCalled();
+    });
+
     it('notifies with the name of the product that dropped', async () => {
       givenAlert({ productId: null, productName: 'DealPulse watchlist' });
       mocks.prisma.product.findMany.mockResolvedValue([
-        { id: 1, name: 'Stable', offers: [{ id: 1 }] },
-        { id: 2, name: 'Dell XPS 13', offers: [{ id: 2 }] },
+        { id: 1, name: 'Stable', offers: [{ id: 1, inStock: true }] },
+        { id: 2, name: 'Dell XPS 13', offers: [{ id: 2, inStock: true }] },
       ]);
       mocks.prisma.$queryRaw.mockResolvedValue([
         ...prices(100, 100),
@@ -281,11 +294,21 @@ describe('Alerts', () => {
     it('does not notify when no price dropped', async () => {
       givenAlert({ productId: null });
       mocks.prisma.product.findMany.mockResolvedValue([
-        { id: 1, name: 'Stable', offers: [{ id: 1 }] },
+        { id: 1, name: 'Stable', offers: [{ id: 1, inStock: true }] },
       ]);
       mocks.prisma.$queryRaw.mockResolvedValue(prices(100, 100));
 
       expect((await evaluation.checkAlerts([1])).triggeredCount).toBe(0);
     });
+  });
+
+  it('does not notify a target alert when its only matching price is stale', async () => {
+    givenAlert({ targetPrice: 1900 });
+    mocks.prisma.$queryRaw.mockResolvedValue(
+      prices(1850, 2000).map((point) => ({ ...point, date: ago(31 * 24) })),
+    );
+
+    expect((await evaluation.checkAlerts()).triggeredCount).toBe(0);
+    expect(mocks.outbox.enqueue).not.toHaveBeenCalled();
   });
 });

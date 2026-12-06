@@ -1,4 +1,3 @@
-import 'reflect-metadata';
 import { validateEnvironment } from './env.validation';
 
 const production = {

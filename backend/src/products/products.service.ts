@@ -1,18 +1,18 @@
-import { Injectable } from '@nestjs/common';
-import type { Pagination } from '@dealpulse/contracts';
+import type { Pagination, StaleOffer } from '@dealpulse/contracts';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MAX_LIST_PRICE_POINTS, MAX_PRICE_POINTS } from '../common/constants';
-import type { Prisma } from '@prisma/client';
-import type { ProductWithPrices } from './products.mapper';
-import type { FindProductsQuery } from './dto/find-products.query';
+import { NotFoundError } from '../common/errors';
+import { stripControlChars } from '../common/utils/sanitize';
 import { productsWithRecentPrices } from './best-price';
+import type { ProductWithPrices } from './products.mapper';
+import type { FindProductsQueryInput } from './products.schemas';
 
 export interface PaginatedProductsResult {
   data: ProductWithPrices[];
   pagination: Pagination;
 }
 
-@Injectable()
 export class ProductsService {
   private cache = new Map<
     string,
@@ -24,7 +24,7 @@ export class ProductsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async findAll(
-    query: FindProductsQuery = {},
+    query: FindProductsQueryInput = {},
   ): Promise<PaginatedProductsResult> {
     const { page = 1, limit = 20, search, category } = query;
 
@@ -97,6 +97,72 @@ export class ProductsService {
       MAX_PRICE_POINTS,
     );
     return result;
+  }
+
+  /**
+   * Lists offers that have a trackable URL, prioritizing products with active
+   * confirmed alerts and oldest `lastCheckedAt`.
+   */
+  async findStaleOffers(limit = 50): Promise<StaleOffer[]> {
+    const candidates = await this.prisma.offer.findMany({
+      where: { url: { not: null } },
+      include: { product: true },
+      orderBy: [
+        { lastCheckedAt: { sort: 'asc', nulls: 'first' } },
+        { id: 'asc' },
+      ],
+      take: Math.min(limit * 3, 300),
+    });
+
+    if (candidates.length === 0) return [];
+
+    const productIds = Array.from(new Set(candidates.map((o) => o.productId)));
+    const alerted = await this.prisma.priceAlert.findMany({
+      where: {
+        productId: { in: productIds },
+        confirmedAt: { not: null },
+      },
+      select: { productId: true },
+    });
+    const alertedSet = new Set(
+      alerted.map((a) => a.productId).filter((id): id is number => id !== null),
+    );
+
+    const ordered = [...candidates].sort((a, b) => {
+      const aAlert = alertedSet.has(a.productId) ? 0 : 1;
+      const bAlert = alertedSet.has(b.productId) ? 0 : 1;
+      return aAlert - bAlert;
+    });
+
+    return ordered.slice(0, limit).map((offer) => ({
+      id: String(offer.id),
+      productId: String(offer.productId),
+      sku: offer.product.sku,
+      name: offer.product.name,
+      category: offer.product.category,
+      merchant: offer.merchant,
+      url: offer.url!,
+      priceSelector: offer.priceSelector ?? null,
+      currency: offer.currency,
+      lastCheckedAt: offer.lastCheckedAt
+        ? offer.lastCheckedAt.toISOString()
+        : null,
+    }));
+  }
+
+  async recordOfferCheckFailure(offerId: number, errorMessage: string) {
+    const sanitized = stripControlChars(errorMessage).slice(0, 300);
+    const updated = await this.prisma.offer.updateMany({
+      where: { id: offerId },
+      data: {
+        lastCheckedAt: new Date(),
+        lastCheckError: sanitized || 'Unknown check error',
+      },
+    });
+    if (updated.count === 0) {
+      throw new NotFoundError(`Offer #${offerId} not found`);
+    }
+    return { ok: true };
   }
 
   private remember(key: string, data: PaginatedProductsResult, now: number) {

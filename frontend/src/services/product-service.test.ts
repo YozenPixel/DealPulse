@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fetchProducts } from './product-service';
-import { mockProducts } from '@/lib/mock-data';
+import { fetchProductById, fetchProducts } from './product-service';
+import { findMockProductDetail, mockProducts } from '@/lib/mock-data';
 
 describe('product-service', () => {
   beforeEach(() => {
@@ -66,5 +66,53 @@ describe('product-service', () => {
     const result = await fetchProducts();
     expect(result.source).toBe('mock');
     expect(result.products).toEqual(mockProducts);
+  });
+
+  it('filters demo data by category when API is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('down')));
+
+    const result = await fetchProducts({ category: 'Headphones' });
+    expect(result.products.map((product) => product.name)).toEqual([
+      'Sony WH-1000XM5',
+    ]);
+  });
+
+  it('fetches product detail with offers from API or falls back to demo detail', async () => {
+    const fakeDetail = {
+      id: '10',
+      name: 'Monitor',
+      category: 'Displays',
+      price: 299,
+      trend: -5,
+      priceHistory: [{ date: 'Jan', price: 315 }],
+      offers: [
+        {
+          id: '1',
+          merchant: 'Shop A',
+          url: null,
+          currency: 'EUR',
+          price: 299,
+          inStock: true,
+          lastSeenAt: null,
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => fakeDetail,
+      }),
+    );
+
+    const apiResult = await fetchProductById('10');
+    expect(apiResult.source).toBe('api');
+    expect(apiResult.product).toEqual(fakeDetail);
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('down')));
+    const mockResult = await fetchProductById('1');
+    expect(mockResult.source).toBe('mock');
+    expect(mockResult.product).toEqual(findMockProductDetail('1'));
   });
 });

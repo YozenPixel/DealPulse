@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --require ts-node/register --test src/url-guard.spec.ts src/parse-price.spec.ts",
+    "sync": "node --require ts-node/register src/cli.ts",
+    "test": "node --require ts-node/register --test src/url-guard.spec.ts src/parse-price.spec.ts src/sync.spec.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
@@ -12,6 +13,7 @@
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
+    "@dealpulse/contracts": "*",
     "@types/node": "^25.9.3",
     "playwright": "^1.61.0",
     "ts-node": "^10.9.2",

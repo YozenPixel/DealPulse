@@ -1,8 +1,6 @@
-import { NestFactory } from '@nestjs/core';
-import { NestExpressApplication } from '@nestjs/platform-express';
+import { serve } from '@hono/node-server';
 import dotenv from 'dotenv';
-import { AppModule } from './app.module';
-import { configureApp } from './app.setup';
+import { createApp } from './app';
 import {
   Environment,
   validateEnvironment,
@@ -13,19 +11,32 @@ dotenv.config();
 const env = validateEnvironment(process.env);
 
 async function bootstrap() {
-  // The default parsers also accept HTML forms: configureApp registers JSON only
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    bodyParser: false,
-  });
-  configureApp(app, env);
-  app.enableShutdownHooks();
+  const ctx = createApp(env);
+  await ctx.prisma.connect();
+  ctx.outbox.start();
 
   // Development is reachable from this machine only
-  const host =
+  const hostname =
     env.HOST ??
     (env.NODE_ENV === Environment.Production ? '0.0.0.0' : '127.0.0.1');
 
-  await app.listen(env.PORT, host);
-  console.log(`DealPulse API listening on http://${host}:${env.PORT}`);
+  const server = serve({
+    fetch: ctx.app.fetch,
+    port: env.PORT,
+    hostname,
+  });
+
+  console.log(`DealPulse API listening on http://${hostname}:${env.PORT}`);
+
+  const shutdown = async () => {
+    await ctx.outbox.stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await ctx.prisma.disconnect();
+    process.exit(0);
+  };
+
+  process.once('SIGINT', () => void shutdown());
+  process.once('SIGTERM', () => void shutdown());
 }
+
 void bootstrap();

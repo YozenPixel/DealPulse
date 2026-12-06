@@ -1,15 +1,7 @@
 import { execSync } from 'node:child_process';
 import { join } from 'node:path';
-import { Test } from '@nestjs/testing';
-import { NestExpressApplication } from '@nestjs/platform-express';
-import request from 'supertest';
-import { AppModule } from './../src/app.module';
-import { configureApp } from './../src/app.setup';
+import { createApp, type AppContext } from './../src/app';
 import { validateEnvironment } from './../src/common/config/env.validation';
-import { PrismaService } from './../src/prisma/prisma.service';
-import { MailerService } from './../src/alerts/mailer.service';
-import { OutboxService } from './../src/alerts/outbox.service';
-import { AlertTokenService } from './../src/alerts/alert-token.service';
 
 const KEY = 'db-test-key-0123456789';
 
@@ -27,11 +19,29 @@ function testDatabaseUrl(): string {
 const tokenOf = (link: string) => new URL(link).searchParams.get('token');
 
 describe('API on a real PostgreSQL', () => {
-  let app: NestExpressApplication;
-  let prisma: PrismaService;
+  let ctx: AppContext;
   const confirmationLinks: string[] = [];
-  const http = () => request(app.getHttpServer());
-  const admin = (path: string) => http().post(path).set('x-api-key', KEY);
+
+  const get = (path: string, headers: Record<string, string> = {}) =>
+    ctx.app.request(path, { headers: { Host: 'localhost', ...headers } });
+
+  const post = (
+    path: string,
+    body: unknown,
+    headers: Record<string, string> = {},
+  ) =>
+    ctx.app.request(path, {
+      method: 'POST',
+      headers: {
+        Host: 'localhost',
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+
+  const adminPost = (path: string, body: unknown) =>
+    post(path, body, { 'x-api-key': KEY });
 
   beforeAll(async () => {
     const url = testDatabaseUrl();
@@ -43,24 +53,17 @@ describe('API on a real PostgreSQL', () => {
       stdio: 'pipe',
     });
 
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-    app = moduleRef.createNestApplication<NestExpressApplication>({
-      bodyParser: false,
-    });
-    configureApp(app, validateEnvironment({}));
-    await app.init();
-    prisma = app.get(PrismaService);
+    ctx = createApp(validateEnvironment({}));
+    await ctx.prisma.connect();
 
     jest
-      .spyOn(app.get(MailerService), 'sendConfirmationEmail')
+      .spyOn(ctx.mailer, 'sendConfirmationEmail')
       .mockImplementation(({ confirmUrl }) => {
         confirmationLinks.push(confirmUrl);
         return Promise.resolve();
       });
 
-    await prisma.$executeRawUnsafe(`
+    await ctx.prisma.$executeRawUnsafe(`
       DO $$ DECLARE t text; BEGIN
         FOR t IN SELECT tablename FROM pg_tables
           WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'
@@ -70,19 +73,23 @@ describe('API on a real PostgreSQL', () => {
   }, 60_000);
 
   afterAll(async () => {
-    await app?.close();
+    await ctx?.outbox.stop();
+    await ctx?.prisma.disconnect();
   });
 
-  it('ingests prices and serves the product', async () => {
-    await admin('/products/ingest')
-      .send([
-        { sku: 'laptops-A', name: 'Laptop A', price: 120, date: '2026-01-01' },
-        { sku: 'laptops-A', name: 'Laptop A', price: 100, date: '2026-02-01' },
-      ])
-      .expect(201);
+  const daysAgo = (days: number) =>
+    new Date(Date.now() - days * 86_400_000).toISOString();
 
-    const response = await http().get('/products?search=laptop').expect(200);
-    const body = response.body as { products: unknown[] };
+  it('ingests prices and serves the product', async () => {
+    const res = await adminPost('/products/ingest', [
+      { sku: 'laptops-A', name: 'Laptop A', price: 120, date: daysAgo(3) },
+      { sku: 'laptops-A', name: 'Laptop A', price: 100, date: daysAgo(2) },
+    ]);
+    expect(res.status).toBe(201);
+
+    const response = await get('/products?search=laptop');
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { products: unknown[] };
     expect(body.products).toHaveLength(1);
     expect(body.products[0]).toMatchObject({
       name: 'Laptop A',
@@ -92,27 +99,34 @@ describe('API on a real PostgreSQL', () => {
     });
   });
 
-  it('shows the lowest price among the merchants of a product', async () => {
+  it('shows the lowest in-stock price among the merchants of a product', async () => {
     const reading = { sku: 'phones-B', name: 'Phone B', category: 'Mobiles' };
-    await admin('/products/ingest')
-      .send([
-        { ...reading, merchant: 'first', price: 500, date: '2026-03-01' },
-        {
-          ...reading,
-          merchant: 'second',
-          url: 'https://shop.example/phone-b',
-          price: 450,
-          date: '2026-03-02',
-        },
-        { ...reading, merchant: 'first', price: 480, date: '2026-03-03' },
-      ])
-      .expect(201);
+    const res = await adminPost('/products/ingest', [
+      { ...reading, merchant: 'first', price: 500, date: daysAgo(3) },
+      {
+        ...reading,
+        merchant: 'second',
+        url: 'https://shop.example/phone-b',
+        price: 450,
+        date: daysAgo(2),
+      },
+      { ...reading, merchant: 'first', price: 480, date: daysAgo(1) },
+    ]);
+    expect(res.status).toBe(201);
 
-    const response = await http().get('/products?category=mobiles').expect(200);
-    expect(response.body).toMatchObject({
+    const response = await get('/products?category=mobiles');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
       products: [{ name: 'Phone B', category: 'Mobiles', price: 450 }],
     });
-    const offers = await prisma.offer.findMany({
+
+    const staleRes = await get('/offers/stale?limit=10', { 'x-api-key': KEY });
+    expect(staleRes.status).toBe(200);
+    expect(await staleRes.json()).toMatchObject({
+      offers: [{ merchant: 'second', url: 'https://shop.example/phone-b' }],
+    });
+
+    const offers = await ctx.prisma.offer.findMany({
       where: { product: { sku: 'phones-B' } },
       orderBy: { merchant: 'asc' },
     });
@@ -122,17 +136,74 @@ describe('API on a real PostgreSQL', () => {
     ]);
   });
 
+  it('preserves the history without listing unavailable or stale offers as buyable', async () => {
+    const reading = { sku: 'misc-stock', name: 'Stock test' };
+    const available = {
+      ...reading,
+      price: 80,
+      date: daysAgo(2),
+      inStock: true,
+    };
+    const unavailable = {
+      ...reading,
+      price: 70,
+      date: daysAgo(1),
+      inStock: false,
+    };
+    expect(
+      (await adminPost('/products/ingest', [available, unavailable])).status,
+    ).toBe(201);
+    expect((await adminPost('/products/ingest', [available])).status).toBe(201);
+    const product = await ctx.prisma.product.findUniqueOrThrow({
+      where: { sku: reading.sku },
+    });
+    const detail = () => get(`/products/${product.id}`);
+    expect(await (await detail()).json()).toMatchObject({
+      price: null,
+      bestOfferId: null,
+      priceHistory: [{ price: 80 }, { price: 70 }],
+      offers: [{ inStock: false, lastCheckedAt: unavailable.date }],
+    });
+
+    expect(
+      (
+        await adminPost('/products/ingest', [
+          {
+            ...reading,
+            merchant: 'confirmed',
+            price: 90,
+            inStock: true,
+          },
+          {
+            ...reading,
+            merchant: 'stale',
+            price: 10,
+            date: daysAgo(32),
+            inStock: true,
+          },
+        ])
+      ).status,
+    ).toBe(201);
+    expect(await (await detail()).json()).toMatchObject({
+      price: 90,
+      offers: [
+        { merchant: 'confirmed', priceIsFresh: true },
+        { merchant: 'stale', priceIsFresh: false },
+      ],
+    });
+  });
+
   it('adds nothing when a batch is replayed, even concurrently', async () => {
     const reading = { sku: 'misc-C', name: 'Item C', date: '2026-04-01' };
-    const send = (price: number) =>
-      admin('/products/ingest')
-        .send([{ ...reading, price }])
-        .expect(201);
+    const send = async (price: number) => {
+      const res = await adminPost('/products/ingest', [{ ...reading, price }]);
+      expect(res.status).toBe(201);
+    };
 
     await Promise.all([send(10), send(10), send(10)]);
     await send(11);
 
-    const prices = await prisma.priceHistory.findMany({
+    const prices = await ctx.prisma.priceHistory.findMany({
       where: { offer: { product: { sku: 'misc-C' } } },
     });
     expect(prices.map(({ price }) => Number(price))).toEqual([11]);
@@ -145,8 +216,10 @@ describe('API on a real PostgreSQL', () => {
       price: 10,
       date: '2026-06-01',
     }));
-    const send = (items: typeof batch) =>
-      admin('/products/ingest').send(items).expect(201);
+    const send = async (items: typeof batch) => {
+      const res = await adminPost('/products/ingest', items);
+      expect(res.status).toBe(201);
+    };
     await send(batch);
 
     for (let round = 0; round < 3; round++) {
@@ -156,17 +229,23 @@ describe('API on a real PostgreSQL', () => {
 
   it('gives the unnamed history to the first named merchant', async () => {
     const reading = { sku: 'misc-F', name: 'Item F' };
-    await admin('/products/ingest')
-      .send([{ ...reading, price: 80, date: '2026-05-01' }])
-      .expect(201);
-    await admin('/products/ingest')
-      .send([
-        { ...reading, merchant: 'shop', price: 100, date: '2026-05-02' },
-        { ...reading, merchant: 'other', price: 120, date: '2026-05-03' },
-      ])
-      .expect(201);
+    expect(
+      (
+        await adminPost('/products/ingest', [
+          { ...reading, price: 80, date: daysAgo(3) },
+        ])
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await adminPost('/products/ingest', [
+          { ...reading, merchant: 'shop', price: 100, date: daysAgo(2) },
+          { ...reading, merchant: 'other', price: 120, date: daysAgo(1) },
+        ])
+      ).status,
+    ).toBe(201);
 
-    const product = await prisma.product.findUniqueOrThrow({
+    const product = await ctx.prisma.product.findUniqueOrThrow({
       where: { sku: 'misc-F' },
       include: { offers: { orderBy: { merchant: 'asc' } } },
     });
@@ -174,16 +253,15 @@ describe('API on a real PostgreSQL', () => {
       'other',
       'shop',
     ]);
-    const response = await http().get(`/products/${product.id}`).expect(200);
-    expect(response.body).toMatchObject({ price: 100 });
+    const response = await get(`/products/${product.id}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ price: 100 });
   });
 
   it('searches by name or category, page by page', async () => {
-    const response = await http()
-      .get('/products?search=mobil&limit=1&page=1')
-      .expect(200);
-
-    expect(response.body).toMatchObject({
+    const response = await get('/products?search=mobil&limit=1&page=1');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
       products: [{ name: 'Phone B' }],
       pagination: { total: 1, totalPages: 1 },
     });
@@ -191,26 +269,27 @@ describe('API on a real PostgreSQL', () => {
 
   it('returns the newest points only', async () => {
     const start = Date.UTC(2025, 0, 1);
-    await admin('/products/ingest')
-      .send(
-        Array.from({ length: 70 }, (_, day) => ({
-          sku: 'misc-D',
-          name: 'Item D',
-          price: day + 1,
-          date: new Date(start + day * 86_400_000).toISOString(),
-        })),
-      )
-      .expect(201);
-    const { id } = await prisma.product.findUniqueOrThrow({
+    const ingestRes = await adminPost(
+      '/products/ingest',
+      Array.from({ length: 70 }, (_, day) => ({
+        sku: 'misc-D',
+        name: 'Item D',
+        price: day + 1,
+        date: new Date(start + day * 86_400_000).toISOString(),
+      })),
+    );
+    expect(ingestRes.status).toBe(201);
+
+    const { id } = await ctx.prisma.product.findUniqueOrThrow({
       where: { sku: 'misc-D' },
     });
     const history = async (path: string) => {
-      const response = await http().get(path).expect(200);
-      const body = response.body as {
+      const response = await get(path);
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
         priceHistory?: unknown[];
         products?: Array<{ priceHistory: Array<{ price: number }> }>;
       };
-      return body;
     };
 
     const list = await history('/products?search=Item%20D');
@@ -220,67 +299,75 @@ describe('API on a real PostgreSQL', () => {
   });
 
   it('tells general subscribers about the newest drop', async () => {
-    await http()
-      .post('/alerts')
-      .send({ email: 'watcher@example.com', productId: 'general' })
-      .expect(201);
-    await app.get(OutboxService).deliverDue();
+    expect(
+      (
+        await post('/alerts', {
+          email: 'watcher@example.com',
+          productId: 'general',
+        })
+      ).status,
+    ).toBe(201);
+    await ctx.outbox.deliverDue();
     const token = tokenOf(confirmationLinks.pop()!);
-    await http().post('/alerts/confirm').send({ token }).expect(200);
+    expect((await post('/alerts/confirm', { token })).status).toBe(200);
 
     const reading = { sku: 'misc-E', name: 'Item E' };
-    await admin('/products/ingest')
-      .send([{ ...reading, price: 20, date: '2026-01-01' }])
-      .expect(201);
-    const ingestion = await admin('/products/ingest')
-      .send([{ ...reading, price: 15 }])
-      .expect(201);
+    expect(
+      (
+        await adminPost('/products/ingest', [
+          { ...reading, price: 20, date: '2026-01-01' },
+        ])
+      ).status,
+    ).toBe(201);
+    const ingestion = await adminPost('/products/ingest', [
+      { ...reading, price: 15 },
+    ]);
+    expect(ingestion.status).toBe(201);
+    expect(await ingestion.json()).toMatchObject({ alertsTriggered: 1 });
 
-    expect(ingestion.body).toMatchObject({ alertsTriggered: 1 });
-    const queued = await prisma.outboxEmail.findFirstOrThrow();
+    const queued = await ctx.prisma.outboxEmail.findFirstOrThrow();
     expect(queued.payload).toMatchObject({ productName: 'Item E' });
-    await prisma.priceAlert.deleteMany();
-    expect(await prisma.outboxEmail.count()).toBe(0);
+    await ctx.prisma.priceAlert.deleteMany();
+    expect(await ctx.prisma.outboxEmail.count()).toBe(0);
   });
 
   it('follows an alert from the request to the unsubscription', async () => {
-    const product = await prisma.product.findUniqueOrThrow({
+    const product = await ctx.prisma.product.findUniqueOrThrow({
       where: { sku: 'laptops-A' },
     });
-    await http()
-      .post('/alerts')
-      .send({
-        email: 'buyer@example.com',
-        productId: String(product.id),
-        targetPrice: 90,
-      })
-      .expect(201);
+    expect(
+      (
+        await post('/alerts', {
+          email: 'buyer@example.com',
+          productId: String(product.id),
+          targetPrice: 90,
+        })
+      ).status,
+    ).toBe(201);
+
     // The request only queued the e-mail
     expect(confirmationLinks).toHaveLength(0);
-    await app.get(OutboxService).deliverDue();
+    await ctx.outbox.deliverDue();
     const token = tokenOf(confirmationLinks[0]);
-    await http().post('/alerts/confirm').send({ token }).expect(200);
+    expect((await post('/alerts/confirm', { token })).status).toBe(200);
 
-    await admin(`/products/${product.id}/prices`)
-      .send({ price: 80 })
-      .expect(201);
+    expect(
+      (await adminPost(`/products/${product.id}/prices`, { price: 80 })).status,
+    ).toBe(201);
 
-    await app.get(OutboxService).deliverDue();
-    expect(await prisma.outboxEmail.count()).toBe(0);
+    await ctx.outbox.deliverDue();
+    expect(await ctx.prisma.outboxEmail.count()).toBe(0);
 
-    const history = await http()
-      .get('/alerts/history')
-      .set('x-api-key', KEY)
-      .expect(200);
-    expect(history.body).toHaveLength(1);
+    const historyRes = await get('/alerts/history', { 'x-api-key': KEY });
+    expect(historyRes.status).toBe(200);
+    expect(await historyRes.json()).toHaveLength(1);
 
-    const { id } = await prisma.priceAlert.findFirstOrThrow();
-    const unsubscribe = app.get(AlertTokenService).sign(id, 'unsubscribe');
-    await http()
-      .post('/alerts/unsubscribe')
-      .send({ token: unsubscribe })
-      .expect(200);
-    expect(await prisma.priceAlert.count()).toBe(0);
-    expect(await prisma.notificationLog.count()).toBe(0);
+    const { id } = await ctx.prisma.priceAlert.findFirstOrThrow();
+    const unsubscribe = ctx.tokens.sign(id, 'unsubscribe');
+    expect(
+      (await post('/alerts/unsubscribe', { token: unsubscribe })).status,
+    ).toBe(200);
+    expect(await ctx.prisma.priceAlert.count()).toBe(0);
+    expect(await ctx.prisma.notificationLog.count()).toBe(0);
   });
 });

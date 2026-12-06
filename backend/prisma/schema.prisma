@@ -11,6 +11,7 @@ model Product {
   name     String
   sku      String  @unique
   category String  @default("General")
+  imageUrl String?
   offers   Offer[]
 
   @@index([name])
@@ -18,18 +19,22 @@ model Product {
 
 /// Where one merchant sells a product
 model Offer {
-  id            Int            @id @default(autoincrement())
-  productId     Int
-  product       Product        @relation(fields: [productId], references: [id])
-  merchant      String         @default("default")
+  id             Int            @id @default(autoincrement())
+  productId      Int
+  product        Product        @relation(fields: [productId], references: [id])
+  merchant       String         @default("default")
   /// Page the price is read from
-  url           String?
+  url            String?
   /// CSS selector of the price on that page, when the default ones miss it
-  priceSelector String?
-  currency      String         @default("EUR")
-  prices        PriceHistory[]
+  priceSelector  String?
+  currency       String         @default("EUR")
+  inStock        Boolean        @default(true)
+  lastCheckedAt  DateTime?
+  lastCheckError String?
+  prices         PriceHistory[]
 
   @@unique([productId, merchant])
+  @@index([lastCheckedAt])
 }
 
 model PriceHistory {

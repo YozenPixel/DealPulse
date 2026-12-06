@@ -1,14 +1,10 @@
-import {
-  BadRequestException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
 import type { AlertResponse } from '@dealpulse/contracts';
 import { PrismaService } from '../prisma/prisma.service';
-import { CreateAlertDto } from './dto/create-alert.dto';
+import type { CreateAlertInput } from './alerts.schemas';
 import { OutboxService } from './outbox.service';
 import { maskEmail } from '../common/utils/sanitize';
+import { BadRequestError, NotFoundError } from '../common/errors';
+import { createLogger } from '../common/logger';
 import {
   MAX_ACTIVE_ALERTS_PER_EMAIL,
   MAX_CONFIRMATIONS_PER_HOUR,
@@ -20,9 +16,8 @@ import { AlertTokenService } from './alert-token.service';
 const GENERAL_ALERT_NAME = 'DealPulse watchlist';
 
 /** What the owner of an address can do: request, confirm, unsubscribe. */
-@Injectable()
 export class AlertSubscriptionService {
-  private readonly logger = new Logger(AlertSubscriptionService.name);
+  private readonly logger = createLogger('AlertSubscriptionService');
 
   constructor(
     private readonly prisma: PrismaService,
@@ -35,7 +30,7 @@ export class AlertSubscriptionService {
    * confirms it. The answer is always the same, so it reveals nothing about an
    * e-mail address.
    */
-  async create(createAlertDto: CreateAlertDto): Promise<AlertResponse> {
+  async create(createAlertDto: CreateAlertInput): Promise<AlertResponse> {
     const { email } = createAlertDto;
     const productId =
       createAlertDto.productId === 'general'
@@ -57,7 +52,7 @@ export class AlertSubscriptionService {
         select: { name: true },
       });
       if (!product) {
-        throw new NotFoundException(`Product #${productId} not found`);
+        throw new NotFoundError(`Product #${productId} not found`);
       }
       productName = product.name;
     }
@@ -140,7 +135,7 @@ export class AlertSubscriptionService {
 
   async confirm(token: string): Promise<AlertResponse> {
     const id = this.tokens.verify(token, 'confirm');
-    const invalid = new BadRequestException('Invalid or expired link');
+    const invalid = new BadRequestError('Invalid or expired link');
     if (id === null) throw invalid;
 
     await this.prisma.$transaction(async (tx) => {
@@ -153,7 +148,7 @@ export class AlertSubscriptionService {
         where: { emailKey: alert.emailKey, confirmedAt: { not: null } },
       });
       if (confirmed >= MAX_ACTIVE_ALERTS_PER_EMAIL) {
-        throw new BadRequestException('Alert limit reached');
+        throw new BadRequestError('Alert limit reached');
       }
       await tx.priceAlert.update({
         where: { id },
@@ -167,7 +162,7 @@ export class AlertSubscriptionService {
   /** Removes every alert of the mailbox, with its notification history. */
   async unsubscribe(token: string): Promise<AlertResponse> {
     const id = this.tokens.verify(token, 'unsubscribe');
-    if (id === null) throw new BadRequestException('Invalid link');
+    if (id === null) throw new BadRequestError('Invalid link');
 
     await this.prisma.$transaction(async (tx) => {
       const alert = await tx.priceAlert.findUnique({ where: { id } });

@@ -1,8 +1,4 @@
-import { Test } from '@nestjs/testing';
-import { NestExpressApplication } from '@nestjs/platform-express';
-import request from 'supertest';
-import { AppModule } from './../src/app.module';
-import { configureApp } from './../src/app.setup';
+import { createApp } from './../src/app';
 import { validateEnvironment } from './../src/common/config/env.validation';
 import { PrismaService } from './../src/prisma/prisma.service';
 
@@ -15,6 +11,7 @@ const prisma = {
     run(prisma),
   ),
   product: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+  offer: { findMany: jest.fn(), updateMany: jest.fn() },
   outboxEmail: { create: jest.fn(), findMany: jest.fn() },
   priceAlert: {
     findFirst: jest.fn(),
@@ -28,29 +25,39 @@ const prisma = {
 };
 
 describe('API security (e2e)', () => {
-  let app: NestExpressApplication;
-  const http = () => request(app.getHttpServer());
+  const { app } = createApp(
+    validateEnvironment({ CORS_ORIGIN: ORIGIN }),
+    prisma as unknown as PrismaService,
+  );
+
+  const req = (
+    path: string,
+    init: RequestInit & { headers?: Record<string, string> } = {},
+  ) =>
+    app.request(path, {
+      ...init,
+      headers: { Host: 'localhost', ...init.headers },
+    });
+
+  const jsonPost = (
+    path: string,
+    body: unknown,
+    headers: Record<string, string> = {},
+  ) =>
+    req(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+
   const alert = {
     email: 'Victim@Example.com',
     productId: '1',
     productName: 'Click http://evil.test',
   };
 
-  beforeAll(async () => {
+  beforeAll(() => {
     process.env.ADMIN_API_KEY = KEY;
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(PrismaService)
-      .useValue(prisma)
-      .compile();
-    app = moduleRef.createNestApplication<NestExpressApplication>({
-      bodyParser: false,
-    });
-    configureApp(app, validateEnvironment({ CORS_ORIGIN: ORIGIN }));
-    await app.init();
-  });
-
-  afterAll(async () => {
-    await app.close();
   });
 
   beforeEach(() => {
@@ -65,23 +72,26 @@ describe('API security (e2e)', () => {
   });
 
   it('answers the health check', async () => {
-    await http().get('/ping').expect(200).expect('pong');
+    const res = await req('/ping');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('pong');
   });
 
   it('sends hardening headers', async () => {
-    const res = await http().get('/ping').expect(200);
-    expect(res.headers['content-security-policy']).toContain(
+    const res = await req('/ping');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-security-policy')).toContain(
       "default-src 'none'",
     );
-    expect(res.headers['x-frame-options']).toBe('DENY');
-    expect(res.headers['x-powered-by']).toBeUndefined();
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('x-powered-by')).toBeNull();
   });
 
   it('grants CORS to the listed origin only', async () => {
-    const ok = await http().get('/ping').set('Origin', ORIGIN);
-    const ko = await http().get('/ping').set('Origin', 'http://evil.test');
-    expect(ok.headers['access-control-allow-origin']).toBe(ORIGIN);
-    expect(ko.headers['access-control-allow-origin']).toBeUndefined();
+    const ok = await req('/ping', { headers: { Origin: ORIGIN } });
+    const ko = await req('/ping', { headers: { Origin: 'http://evil.test' } });
+    expect(ok.headers.get('access-control-allow-origin')).toBe(ORIGIN);
+    expect(ko.headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it.each([
@@ -92,36 +102,49 @@ describe('API security (e2e)', () => {
     '/products/99999999999',
     '/products/abc',
   ])('answers 400 to %s', async (url) => {
-    await http().get(url).expect(400);
+    const res = await req(url);
+    expect(res.status).toBe(400);
   });
 
   it('protects admin routes and hides the e-mail in errors', async () => {
-    const res = await http().get('/alerts?email=a@b.com').expect(401);
-    expect(JSON.stringify(res.body)).not.toContain('a@b.com');
-    await http()
-      .get('/alerts?email=a&email=b')
-      .set('x-api-key', KEY)
-      .expect(400);
+    const res = await req('/alerts?email=a@b.com');
+    expect(res.status).toBe(401);
+    expect(await res.text()).not.toContain('a@b.com');
+
+    const dup = await req('/alerts?email=a&email=b', {
+      headers: { 'x-api-key': KEY },
+    });
+    expect(dup.status).toBe(400);
+
+    const staleUnauthorized = await req('/offers/stale');
+    expect(staleUnauthorized.status).toBe(401);
   });
 
   it('limits the size of an ingestion batch', async () => {
     const items = Array.from({ length: 501 }, () => ({}));
-    const res = await http()
-      .post('/products/ingest')
-      .set('x-api-key', KEY)
-      .send(items)
-      .expect(400);
-    expect(JSON.stringify(res.body)).toContain('At most 500');
+    const res = await jsonPost('/products/ingest', items, {
+      'x-api-key': KEY,
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('At most 500');
   });
 
   it('rejects HTML form posts', async () => {
-    await http()
-      .post('/alerts')
-      .set('Origin', 'http://evil.test')
-      .type('form')
-      .send('email=a%40b.com&productId=1')
-      .expect(415);
-    await http().post('/alerts/check').set('x-api-key', KEY).expect(415);
+    const formRes = await req('/alerts', {
+      method: 'POST',
+      headers: {
+        Origin: 'http://evil.test',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'email=a%40b.com&productId=1',
+    });
+    expect(formRes.status).toBe(415);
+
+    const checkRes = await req('/alerts/check', {
+      method: 'POST',
+      headers: { 'x-api-key': KEY },
+    });
+    expect(checkRes.status).toBe(415);
     expect(prisma.priceAlert.create).not.toHaveBeenCalled();
   });
 
@@ -130,7 +153,8 @@ describe('API security (e2e)', () => {
     async (url) => {
       prisma.product.count.mockResolvedValue(0);
       prisma.product.findMany.mockResolvedValue([]);
-      await http().get(url).expect(200);
+      const res = await req(url);
+      expect(res.status).toBe(200);
       expect(JSON.stringify(prisma.product.count.mock.calls)).not.toContain(
         'u0000',
       );
@@ -146,61 +170,76 @@ describe('API security (e2e)', () => {
     { currency: 'USD' },
     { url: 'javascript:alert(1)' },
     { url: 'file:///etc/passwd' },
+    { imageUrl: 'javascript:alert(1)' },
     { merchant: '' },
   ])('rejects the ingested value %o', async (bad) => {
     const item = { sku: 'a', name: 'a', price: 1, ...bad };
-    await http()
-      .post('/products/ingest')
-      .set('x-api-key', KEY)
-      .send([item])
-      .expect(400);
+    const res = await jsonPost('/products/ingest', [item], {
+      'x-api-key': KEY,
+    });
+    expect(res.status).toBe(400);
   });
 
   it('refuses an unknown Host header (DNS rebinding)', async () => {
-    await http().get('/ping').set('Host', 'rebind.evil.test').expect(421);
-    await http().get('/ping').set('Host', 'localhost:4000').expect(200);
+    const bad = await req('/ping', { headers: { Host: 'rebind.evil.test' } });
+    expect(bad.status).toBe(421);
+
+    const good = await req('/ping', { headers: { Host: 'localhost:4000' } });
+    expect(good.status).toBe(200);
   });
 
   it('does not echo addresses or request bodies', async () => {
-    const missing = await http().get('/nothing/leak@example.com').expect(404);
-    const broken = await http()
-      .post('/alerts/check')
-      .set('Content-Type', 'application/json')
-      .send('{"email": leak@example.com}')
-      .expect(400);
-    for (const res of [missing, broken]) {
-      expect(JSON.stringify(res.body)).not.toContain('leak');
-    }
+    const missing = await req('/nothing/leak@example.com');
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).not.toContain('leak');
+
+    const broken = await req('/alerts/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': KEY },
+      body: '{"email": leak@example.com}',
+    });
+    expect(broken.status).toBe(400);
+    expect(await broken.text()).not.toContain('leak');
   });
 
   it('refuses forged confirmation and unsubscribe links', async () => {
     for (const action of ['confirm', 'unsubscribe']) {
-      await http()
-        .post(`/alerts/${action}`)
-        .send({ token: `${action}.1.0.forged-signature` })
-        .expect(400);
-      await http().post(`/alerts/${action}`).send({}).expect(400);
+      const forged = await jsonPost(`/alerts/${action}`, {
+        token: `${action}.1.0.forged-signature`,
+      });
+      expect(forged.status).toBe(400);
+
+      const empty = await jsonPost(`/alerts/${action}`, {});
+      expect(empty.status).toBe(400);
     }
     expect(prisma.priceAlert.deleteMany).not.toHaveBeenCalled();
     expect(prisma.priceAlert.update).not.toHaveBeenCalled();
   });
 
   it('refuses quoted e-mail addresses', async () => {
-    await http()
-      .post('/alerts/check')
-      .set('x-api-key', KEY)
-      .send({ unknown: 1 })
-      .expect(400);
-    await http()
-      .get('/alerts?email=%22%3Cimg%3E%22%40example.com&page=0')
-      .set('x-api-key', KEY)
-      .expect(400);
+    const unknown = await jsonPost(
+      '/alerts/check',
+      { unknown: 1 },
+      { 'x-api-key': KEY },
+    );
+    expect(unknown.status).toBe(400);
+
+    const quoted = await req(
+      '/alerts?email=%22%3Cimg%3E%22%40example.com&page=0',
+      { headers: { 'x-api-key': KEY } },
+    );
+    expect(quoted.status).toBe(400);
   });
 
   // Alert creation is limited to 5 requests per minute: keep this test last
   it('hardens public alert creation', async () => {
-    const created = await http().post('/alerts').send(alert).expect(201);
-    expect(created.body).toEqual({
+    const created = await jsonPost('/alerts', alert);
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as {
+      ok: boolean;
+      message: string;
+    };
+    expect(createdBody).toEqual({
       ok: true,
       message: 'Check your inbox to confirm your alert.',
     });
@@ -216,19 +255,22 @@ describe('API security (e2e)', () => {
       id: 1,
       confirmedAt: new Date(),
     });
-    const duplicate = await http().post('/alerts').send(alert).expect(201);
+    const duplicate = await jsonPost('/alerts', alert);
+    expect(duplicate.status).toBe(201);
+
     prisma.priceAlert.count.mockResolvedValueOnce(20);
-    const overQuota = await http().post('/alerts').send(alert).expect(201);
-    expect(duplicate.body).toEqual(created.body);
-    expect(overQuota.body).toEqual(created.body);
+    const overQuota = await jsonPost('/alerts', alert);
+    expect(overQuota.status).toBe(201);
+
+    expect(await duplicate.json()).toEqual(createdBody);
+    expect(await overQuota.json()).toEqual(createdBody);
     expect(prisma.priceAlert.create).not.toHaveBeenCalled();
 
     prisma.product.findUnique.mockResolvedValueOnce(null);
-    await http().post('/alerts').send(alert).expect(404);
-    await http()
-      .post('/alerts')
-      .send({ ...alert, email: 'x' })
-      .expect(400);
-    await http().post('/alerts').send(alert).expect(429);
+    expect((await jsonPost('/alerts', alert)).status).toBe(404);
+    expect((await jsonPost('/alerts', { ...alert, email: 'x' })).status).toBe(
+      400,
+    );
+    expect((await jsonPost('/alerts', alert)).status).toBe(429);
   });
 });

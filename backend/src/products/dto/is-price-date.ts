@@ -1,5 +1,3 @@
-import { ValidateBy, ValidationOptions } from 'class-validator';
-
 const FORMAT =
   /^(\d{4})-(\d{2})-(\d{2})(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
 const OLDEST = Date.UTC(2000, 0, 1);
@@ -19,18 +17,4 @@ export function isPriceDate(value: unknown): boolean {
 
   const time = new Date(value).getTime();
   return time >= OLDEST && time <= Date.now() + CLOCK_SKEW_MS;
-}
-
-export function IsPriceDate(options?: ValidationOptions) {
-  return ValidateBy(
-    {
-      name: 'isPriceDate',
-      validator: {
-        validate: isPriceDate,
-        defaultMessage: () =>
-          'date must be a real, past ISO 8601 date (YYYY-MM-DD or with a zone)',
-      },
-    },
-    options,
-  );
 }

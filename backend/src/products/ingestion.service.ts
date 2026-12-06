@@ -1,11 +1,12 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AlertEvaluationService } from '../alerts/alert-evaluation.service';
 import { ProductsService } from './products.service';
-import type { Prisma } from '@prisma/client';
-import { IngestItemDto } from './dto/ingest-item.dto';
+import type { IngestItemInput } from './products.schemas';
 import { categoryFromSku } from './category';
 import { DEFAULT_MERCHANT } from '../common/constants';
+import { NotFoundError } from '../common/errors';
+import { createLogger } from '../common/logger';
 
 export interface IngestionResult {
   processed: number;
@@ -20,15 +21,14 @@ export interface IngestionResult {
  * Every batch locks the rows in the same order, so two of them cannot wait for
  * each other. The sort is stable: repeated readings keep their order.
  */
-function lockOrder(items: IngestItemDto[]) {
-  const key = ({ sku, merchant = DEFAULT_MERCHANT }: IngestItemDto) =>
+function lockOrder(items: IngestItemInput[]) {
+  const key = ({ sku, merchant = DEFAULT_MERCHANT }: IngestItemInput) =>
     JSON.stringify([sku, merchant]);
   return [...items].sort((a, b) => key(a).localeCompare(key(b)));
 }
 
-@Injectable()
 export class IngestionService {
-  private readonly logger = new Logger(IngestionService.name);
+  private readonly logger = createLogger('IngestionService');
 
   constructor(
     private readonly prisma: PrismaService,
@@ -40,20 +40,32 @@ export class IngestionService {
     productId: number,
     price: number,
     merchant: string = DEFAULT_MERCHANT,
+    inStock = true,
   ) {
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
       select: { id: true },
     });
     if (!product) {
-      throw new NotFoundException(`Product #${productId} not found`);
+      throw new NotFoundError(`Product #${productId} not found`);
     }
 
     await this.adoptDefaultOffer(this.prisma, productId, merchant);
+    const now = new Date();
     const offer = await this.prisma.offer.upsert({
       where: { productId_merchant: { productId, merchant } },
-      create: { productId, merchant },
-      update: {},
+      create: {
+        productId,
+        merchant,
+        inStock,
+        lastCheckedAt: now,
+        lastCheckError: null,
+      },
+      update: {
+        inStock,
+        lastCheckedAt: now,
+        lastCheckError: null,
+      },
     });
     const record = await this.prisma.priceHistory.create({
       data: { offerId: offer.id, price },
@@ -117,7 +129,8 @@ export class IngestionService {
     }
   }
 
-  async ingestBatch(items: IngestItemDto[]): Promise<IngestionResult> {
+  async ingestBatch(items: IngestItemInput[]): Promise<IngestionResult> {
+    const checkedAt = new Date();
     // All or nothing: a failing item leaves no half-applied batch
     const written = await this.prisma.$transaction(
       async (tx) => {
@@ -136,19 +149,30 @@ export class IngestionService {
                 sku: item.sku,
                 name: item.name,
                 category: item.category ?? categoryFromSku(item.sku),
+                imageUrl: item.imageUrl,
               },
               update: { sku: item.sku },
             });
             productsCreated++;
-          } else if (item.category && item.category !== product.category) {
-            await tx.product.update({
-              where: { id: product.id },
-              data: { category: item.category },
-            });
+          } else {
+            const updates: Prisma.ProductUpdateInput = {};
+            if (item.category && item.category !== product.category) {
+              updates.category = item.category;
+            }
+            if (item.imageUrl && item.imageUrl !== product.imageUrl) {
+              updates.imageUrl = item.imageUrl;
+            }
+            if (Object.keys(updates).length > 0) {
+              await tx.product.update({
+                where: { id: product.id },
+                data: updates,
+              });
+            }
           }
 
           const merchant = item.merchant ?? DEFAULT_MERCHANT;
           await this.adoptDefaultOffer(tx, product.id, merchant);
+          const date = item.date ? new Date(item.date) : checkedAt;
 
           // Fields the item does not carry keep their stored value
           const source = {
@@ -160,12 +184,29 @@ export class IngestionService {
             where: {
               productId_merchant: { productId: product.id, merchant },
             },
-            create: { productId: product.id, merchant, ...source },
+            create: {
+              productId: product.id,
+              merchant,
+              ...source,
+              inStock: item.inStock ?? true,
+              lastCheckedAt: date,
+            },
             update: { merchant, ...source },
           });
 
           // The same dated reading sent again corrects it instead of adding one
-          const date = item.date ? new Date(item.date) : new Date();
+          await tx.offer.updateMany({
+            where: {
+              id: offer.id,
+              prices: { none: { date: { gte: date } } },
+              OR: [{ lastCheckedAt: null }, { lastCheckedAt: { lte: date } }],
+            },
+            data: {
+              inStock: item.inStock,
+              lastCheckedAt: date,
+              lastCheckError: null,
+            },
+          });
           await tx.priceHistory.upsert({
             where: { offerId_date: { offerId: offer.id, date } },
             create: { offerId: offer.id, price: item.price, date },

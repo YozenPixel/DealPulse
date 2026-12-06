@@ -3,20 +3,24 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const badgeVariants = cva(
-  'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors',
+  'inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums transition-colors',
   {
     variants: {
       variant: {
         default:
-          'border-transparent bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
+          'border-[var(--brand-soft-border)] bg-[var(--brand-soft)] text-[var(--brand)]',
+        brand:
+          'border-transparent bg-[var(--brand)] text-white',
         secondary:
-          'border-transparent bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+          'border-[var(--border-subtle)] bg-surface-muted text-zinc-600 dark:text-zinc-300',
         outline:
-          'border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400',
+          'border-[var(--border-subtle)] bg-transparent text-zinc-600 dark:text-zinc-300',
         success:
-          'border-transparent bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
+          'border-emerald-200/80 bg-[var(--deal-drop-soft)] text-[var(--deal-drop)] dark:border-emerald-800/60',
         warning:
-          'border-transparent bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300',
+          'border-orange-200/80 bg-[var(--deal-rise-soft)] text-[var(--deal-rise)] dark:border-orange-800/60',
+        neutral:
+          'border-[var(--border-subtle)] bg-surface-muted text-zinc-600 dark:text-zinc-400',
       },
     },
     defaultVariants: {

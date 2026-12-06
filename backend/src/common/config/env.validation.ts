@@ -1,16 +1,4 @@
-import { plainToInstance, Type } from 'class-transformer';
-import {
-  IsEnum,
-  IsIn,
-  IsInt,
-  IsNumber,
-  IsOptional,
-  IsString,
-  Max,
-  Min,
-  MinLength,
-  validateSync,
-} from 'class-validator';
+import { z } from 'zod';
 
 export enum Environment {
   Development = 'development',
@@ -18,64 +6,31 @@ export enum Environment {
   Test = 'test',
 }
 
-export class EnvironmentVariables {
-  @IsEnum(Environment)
-  @IsOptional()
-  NODE_ENV: Environment = Environment.Development;
-
-  @IsNumber()
-  @IsOptional()
-  @Type(() => Number)
-  PORT: number = 4000;
-
-  @IsString()
-  @IsOptional()
-  DATABASE_URL: string =
-    'postgresql://user:password@localhost:5432/dealpulse?schema=public';
-
-  @IsString()
-  @IsOptional()
-  CORS_ORIGIN?: string;
-
-  @IsString()
-  @MinLength(16)
-  @IsOptional()
-  ADMIN_API_KEY?: string;
-
+const envSchema = z.object({
+  NODE_ENV: z.nativeEnum(Environment).default(Environment.Development),
+  PORT: z.coerce.number().finite().default(4000),
+  DATABASE_URL: z
+    .string()
+    .default(
+      'postgresql://user:password@localhost:5432/dealpulse?schema=public',
+    ),
+  CORS_ORIGIN: z.string().optional(),
+  ADMIN_API_KEY: z.string().min(16).optional(),
   /** Local development only: opens admin routes when no key is set. */
-  @IsIn(['true', 'false'])
-  @IsOptional()
-  ALLOW_OPEN_ADMIN?: string;
-
+  ALLOW_OPEN_ADMIN: z.enum(['true', 'false']).optional(),
   /** Host names the API answers to (comma separated, without port). */
-  @IsString()
-  @IsOptional()
-  ALLOWED_HOSTS?: string;
-
+  ALLOWED_HOSTS: z.string().optional(),
   /** Signs the confirmation and unsubscribe links. */
-  @IsString()
-  @MinLength(32)
-  @IsOptional()
-  ALERT_TOKEN_SECRET?: string;
-
+  ALERT_TOKEN_SECRET: z.string().min(32).optional(),
   /** Base URL of the frontend, used in those links. */
-  @IsString()
-  @IsOptional()
-  FRONTEND_URL?: string;
-
+  FRONTEND_URL: z.string().optional(),
   /** Listening address. Defaults to loopback outside production. */
-  @IsString()
-  @IsOptional()
-  HOST?: string;
-
+  HOST: z.string().optional(),
   /** Number of reverse proxies in front of the API (for client IPs). */
-  @IsInt()
-  @Min(0)
-  @Max(10)
-  @IsOptional()
-  @Type(() => Number)
-  TRUST_PROXY?: number;
-}
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
+});
+
+export type EnvironmentVariables = z.infer<typeof envSchema>;
 
 /** Rules that make production fail closed instead of starting unprotected. */
 function productionErrors(env: EnvironmentVariables): string[] {
@@ -101,19 +56,19 @@ function productionErrors(env: EnvironmentVariables): string[] {
 export function validateEnvironment(
   config: Record<string, unknown>,
 ): EnvironmentVariables {
-  const validatedConfig = plainToInstance(EnvironmentVariables, config, {
-    enableImplicitConversion: true,
-  });
+  const parsed = envSchema.safeParse(config);
+  const messages: string[] = [];
 
-  const errors = validateSync(validatedConfig, {
-    skipMissingProperties: false,
-  });
-
-  const messages = errors.map((err) => {
-    const constraints = Object.values(err.constraints || {}).join(', ');
-    return `  - ${err.property}: ${constraints} (check the value of ${err.property})`;
-  });
-  messages.push(...productionErrors(validatedConfig));
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const prop = issue.path.join('.') || 'config';
+      messages.push(
+        `  - ${prop}: ${issue.message} (check the value of ${prop})`,
+      );
+    }
+  } else {
+    messages.push(...productionErrors(parsed.data));
+  }
 
   if (messages.length > 0) {
     throw new Error(
@@ -121,5 +76,5 @@ export function validateEnvironment(
     );
   }
 
-  return validatedConfig;
+  return (parsed as { success: true; data: EnvironmentVariables }).data;
 }

@@ -1,13 +1,8 @@
-import {
-  Injectable,
-  Logger,
-  OnApplicationBootstrap,
-  OnModuleDestroy,
-} from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailerService } from './mailer.service';
 import { AlertTokenService } from './alert-token.service';
+import { createLogger } from '../common/logger';
 import {
   MAX_EMAIL_ATTEMPTS,
   OUTBOX_INTERVAL_MS,
@@ -37,9 +32,8 @@ type DueEmail = Prisma.OutboxEmailGetPayload<{
  * delivered in the background: no request waits for the mail provider, and a
  * stopped process loses nothing. Delivery is "at least once".
  */
-@Injectable()
-export class OutboxService implements OnApplicationBootstrap, OnModuleDestroy {
-  private readonly logger = new Logger(OutboxService.name);
+export class OutboxService {
+  private readonly logger = createLogger('OutboxService');
   private queue: Promise<unknown> = Promise.resolve();
   private timer?: NodeJS.Timeout;
   private busy = false;
@@ -51,7 +45,7 @@ export class OutboxService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly tokens: AlertTokenService,
   ) {}
 
-  onApplicationBootstrap() {
+  start() {
     this.timer = setInterval(() => {
       // A long run is not followed by a backlog of waiting ones
       if (this.busy) return;
@@ -62,11 +56,15 @@ export class OutboxService implements OnApplicationBootstrap, OnModuleDestroy {
     this.timer.unref();
   }
 
-  async onModuleDestroy() {
+  async stop() {
     // Finish the e-mail in progress only: the rest stays queued
     this.stopping = true;
     clearInterval(this.timer);
     await this.queue;
+  }
+
+  onModuleDestroy() {
+    return this.stop();
   }
 
   async enqueue(

@@ -1,9 +1,7 @@
-import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ALERTS_PAGE_SIZE, HISTORY_PAGE_SIZE } from '../common/constants';
 
 /** Read access for administrators. */
-@Injectable()
 export class AlertHistoryService {
   constructor(private readonly prisma: PrismaService) {}
 

@@ -2,7 +2,7 @@
 
 **Plateforme de Surveillance des Prix et d'Alertes E-Commerce**
 
-DealPulse agrège les historiques de prix, calcule les tendances de marché et notifie automatiquement les utilisateurs dès qu'un produit atteint leur prix cible. Construit en monorepo TypeScript avec un frontend moderne (Vite + React 19) et une API robuste (NestJS 11 + Prisma 7 + PostgreSQL 16).
+DealPulse agrège les historiques de prix, calcule les tendances et met les alertes de prix en file d'attente. Le monorepo TypeScript réunit une SPA Vite/React et une API Hono/Zod avec Prisma et PostgreSQL. L'envoi d'emails reste simulé.
 
 ---
 
@@ -12,7 +12,7 @@ DealPulse agrège les historiques de prix, calcule les tendances de marché et n
 - **Moteur d'Alertes Personnalisées** — Définition de seuils de prix cibles par produit avec moteur d'évaluation automatique et dispatch de notifications (simulées via `MailerService` avec journal d'audit).
 - **Pipeline d'Ingestion & Scraping** — Endpoint d'ingestion par lots (`POST /products/ingest`) et connecteur crawler (Playwright) déclenchant immédiatement la réévaluation des alertes en cas de baisse.
 - **Tableau de Bord Réactif** — Interface avec recherche instantanée, mode sombre/clair, graphiques sparkline SVG accessibles et état serveur synchronisé via TanStack Query.
-- **Sécurité & Résilience** — En-têtes HTTP de sécurité (`helmet`), protection contre le brute-force (`@nestjs/throttler`), validation stricte des DTOs et validation de configuration au démarrage.
+- **Sécurité & Résilience** — En-têtes de sécurité, quotas en mémoire, validation des entrées et de la configuration avec Zod.
 - **Performance & Observabilité** — Pagination serveur (`page`/`limit`), filtrage en base de données, cache en mémoire et intercepteur de latence/journalisation HTTP.
 
 ---
@@ -26,9 +26,8 @@ DealPulse agrège les historiques de prix, calcule les tendances de marché et n
 └────────────────────────────┬────────────────────────────┘
                              │ HTTP REST
 ┌────────────────────────────▼────────────────────────────┐
-│                  API Backend (NestJS 11)                │
-│   Rate Limiting (Throttler) · Helmet · ValidationPipe   │
-│   Logging Interceptor · AllExceptionsFilter             │
+│                  API Backend (Hono + Zod)               │
+│   Quotas · En-têtes HTTP · Validation · Journalisation  │
 └─────────────┬─────────────────────────────┬─────────────┘
               │                             │
               ▼                             ▼
@@ -43,7 +42,7 @@ DealPulse agrège les historiques de prix, calcule les tendances de marché et n
 | Dossier | Rôle & Technologies |
 |---|---|
 | [`frontend/`](frontend) | Application web SPA (React 19, Vite, Tailwind CSS v4, TanStack Query, Vitest). |
-| [`backend/`](backend) | API REST complète (NestJS 11, Prisma 7, Throttler, Helmet, Jest). |
+| [`backend/`](backend) | API REST (Hono, Zod, Prisma, Jest). |
 | [`crawler-service/`](crawler-service) | Service de scraping automatisé (Playwright) connecté à l'API d'ingestion. |
 | [`shared/`](shared) | Types du contrat HTTP, partagés par l'API et le frontend (`@dealpulse/contracts`). |
 | [`infrastructure/`](infrastructure) | Configuration Docker Compose pour PostgreSQL 16 avec healthcheck et persistance. |
@@ -209,7 +208,7 @@ npm run start:frontend    # Application sur http://localhost:3000
 
 Vérification : `http://localhost:4000/ping` répond `pong` (l'API tourne), `http://localhost:4000/products` renvoie la liste des produits, et le tableau de bord (`http://localhost:3000/dashboard`) s'affiche sans bandeau « Showing demo data ».
 
-Le crawler (`crawler-service/`) est une bibliothèque : il n'a pas encore de commande de lancement ni de planification. Il exige un SKU, refuse les adresses non publiques à chaque requête (redirections comprises) et n'envoie la clé admin qu'en HTTPS vers une API distante.
+Le crawler se lance manuellement avec `npm run sync --workspace=crawler-service`. Renseignez `API_URL` et `ADMIN_API_KEY` dans l'environnement du processus. L'adaptateur AliExpress nécessite aussi `ALIEXPRESS_APP_KEY` et `ALIEXPRESS_APP_SECRET` ; ni l'accès partenaire réel ni la planification ne sont validés. N'utilisez pas la collecte pour alimenter des alertes publiques avant la recette marchande.
 
 ### Production
 
@@ -230,7 +229,7 @@ En production, l'API refuse de démarrer sans `ADMIN_API_KEY` ni liste précise 
 - Rôle PostgreSQL dédié, ni superutilisateur ni `CREATEDB`, avec un mot de passe fort.
 - Accès réseau du crawler limité à Internet.
 
-Protections de l'API : validation stricte des entrées, 100 requêtes par minute, par route et par client (5 pour la création d'alertes), 500 produits au maximum par ingestion, 20 alertes actives par adresse email, emails masqués dans les journaux.
+Protections de l'API : validation stricte des entrées, plafond global de 100 requêtes par minute et par client avec des limites supplémentaires sur les routes sensibles (5 pour la création d'alertes), 500 produits au maximum par ingestion, 20 alertes actives par adresse email, emails masqués dans les journaux.
 
 Limite connue : sans CAPTCHA, un robot peut encore demander des confirmations pour de nombreuses adresses différentes.
 
@@ -278,7 +277,7 @@ Les listes `GET /alerts` et `GET /alerts/history` sont paginées (`?page=`). L'h
 
 ### Marchands, prix et catégories
 
-Chaque prix appartient à une **offre** : un produit chez un marchand (`merchant`, `default` si absent), avec son URL et son sélecteur facultatifs. Le premier marchand nommé d'un produit reprend l'historique de l'offre `default`. Le prix affiché et les alertes portent sur le **meilleur prix** : le plus bas parmi les marchands, un marchand sans relevé depuis 30 jours n'étant plus compté. Seul l'euro est accepté (`currency: "EUR"`), faute de conversion. La catégorie est celle envoyée à l'ingestion ; sinon elle est déduite à la création du préfixe du SKU (`laptops-X` devient `Laptops`). Le filtre `category` demande le nom exact, sans tenir compte de la casse.
+Chaque prix appartient à une **offre** : un produit chez un marchand (`merchant`, `default` si absent), avec son URL et son sélecteur facultatifs. Le premier marchand nommé reprend l'historique de l'offre `default`. Le prix actuel est le plus bas des offres marquées en stock dont le dernier prix a été relevé dans les 30 derniers jours. S'il n'y en a aucune, `price` et, sur la fiche, `bestOfferId` valent `null` ; l'historique observé reste visible et ses dates sont en ISO UTC. Une baisse historique ne déclenche une alerte que si son prix est toujours disponible. Seul l'euro est accepté. La catégorie est fournie à l'ingestion ou déduite du SKU à la création ; le filtre `category` correspond au nom exact, sans tenir compte de la casse.
 
 ### Alertes de Prix (`/alerts`)
 
@@ -359,4 +358,4 @@ npm run lint:all
 - [ ] Support d'authentification utilisateur (JWT / OAuth2).
 - [ ] Connecteur d'envoi d'emails réel (Resend, SendGrid ou SMTP).
 - [ ] Webhook de notification (Discord, Slack, Telegram).
-- [ ] Planificateur de tâches intégré (`@nestjs/schedule`) pour ingestion récurrente.
+- [ ] Planifier la CLI de collecte après validation des sources marchandes.

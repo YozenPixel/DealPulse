@@ -5,12 +5,70 @@ import type { PriceHistory } from '@prisma/client';
 export const OFFER_PRICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface OfferPrices {
+  inStock?: boolean;
   prices: Array<{ id: number; price: unknown; date: Date }>;
 }
 
 export interface PricePointAt {
   price: number;
   date: Date;
+}
+
+export function latestReading<T extends OfferPrices['prices'][number]>(
+  prices: T[],
+): T | undefined {
+  return prices.reduce<T | undefined>((latest, point) => {
+    if (
+      !latest ||
+      point.date > latest.date ||
+      (point.date.getTime() === latest.date.getTime() && point.id > latest.id)
+    ) {
+      return point;
+    }
+    return latest;
+  }, undefined);
+}
+
+export function isFreshPrice(date: Date, now: number): boolean {
+  const age = now - date.getTime();
+  return age >= 0 && age <= OFFER_PRICE_TTL_MS;
+}
+
+export function selectCurrentOffer(
+  offers: Array<OfferPrices & { id: number }>,
+  now = Date.now(),
+): (PricePointAt & { offerId: number }) | null {
+  let best: (PricePointAt & { offerId: number }) | null = null;
+  for (const offer of offers) {
+    if (offer.inStock !== true) continue;
+    const latest = latestReading(offer.prices);
+    if (!latest || !isFreshPrice(latest.date, now)) continue;
+    const price = Number(latest.price);
+    if (!Number.isFinite(price) || price <= 0) continue;
+    if (
+      !best ||
+      price < best.price ||
+      (price === best.price && offer.id < best.offerId)
+    ) {
+      best = { offerId: offer.id, price, date: latest.date };
+    }
+  }
+  return best;
+}
+
+/** A historical drop is actionable only while its price is still available. */
+export function currentDrop(
+  series: PricePointAt[],
+  current: PricePointAt | null,
+  now: number,
+): PricePointAt | null {
+  const drop = latestDrop(series);
+  return current &&
+    drop &&
+    drop.price === current.price &&
+    isFreshPrice(drop.date, now)
+    ? drop
+    : null;
 }
 
 /**
@@ -74,8 +132,8 @@ export async function productsWithRecentPrices<
 
 /**
  * The lowest price on offer over time, oldest first. Each merchant keeps its
- * last price until it reports a new one or goes stale. With a single merchant,
- * this is simply its price history.
+ * last recorded price until it reports a new one or goes stale. Today's stock
+ * status cannot be applied retroactively to old readings.
  */
 export function bestPriceSeries(
   offers: OfferPrices[],

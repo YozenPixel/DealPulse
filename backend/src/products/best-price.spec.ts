@@ -1,4 +1,9 @@
-import { bestPriceSeries, latestDrop } from './best-price';
+import {
+  bestPriceSeries,
+  currentDrop,
+  latestDrop,
+  selectCurrentOffer,
+} from './best-price';
 
 let nextId = 1;
 const offer = (...readings: Array<[day: number, price: number]>) => ({
@@ -38,6 +43,40 @@ describe('bestPriceSeries', () => {
 
   it('is empty without prices', () => {
     expect(bestPriceSeries([offer()])).toEqual([]);
+  });
+
+  it('retains historical prices when an offer goes out of stock', () => {
+    const outOfStock = { inStock: false, ...offer([1, 50]) };
+    const inStock = { inStock: true, ...offer([1, 100]) };
+
+    expect(values([outOfStock, inStock])).toEqual([50]);
+  });
+});
+
+describe('selectCurrentOffer', () => {
+  const now = Date.UTC(2026, 0, 40);
+  const stale = { id: 1, inStock: true, ...offer([1, 50]) };
+  const unavailable = { id: 2, inStock: false, ...offer([39, 80], [40, 60]) };
+  const available = { id: 3, inStock: true, ...offer([40, 100]) };
+
+  it('does not use old or unavailable prices as the current price', () => {
+    expect(selectCurrentOffer([stale], now)).toBeNull();
+    expect(selectCurrentOffer([unavailable], now)).toBeNull();
+    expect(
+      selectCurrentOffer([stale, unavailable, available], now),
+    ).toMatchObject({ offerId: 3, price: 100 });
+  });
+
+  it('does not signal a recorded drop if its price is not currently available', () => {
+    const offers = [unavailable, available];
+    expect(latestDrop(bestPriceSeries(offers))?.price).toBe(60);
+    expect(
+      currentDrop(
+        bestPriceSeries(offers),
+        selectCurrentOffer(offers, now),
+        now,
+      ),
+    ).toBeNull();
   });
 });
 

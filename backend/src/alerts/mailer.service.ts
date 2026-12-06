@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { createLogger } from '../common/logger';
 import {
   maskEmail,
   removeLinks,
@@ -31,9 +31,8 @@ export interface EmailDispatchResult {
   timestamp: string;
 }
 
-@Injectable()
 export class MailerService {
-  private readonly logger = new Logger(MailerService.name);
+  private readonly logger = createLogger('MailerService');
 
   sendPriceAlertEmail(
     params: SendAlertEmailParams,

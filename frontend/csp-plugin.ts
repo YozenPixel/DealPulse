@@ -26,7 +26,7 @@ export function contentSecurityPolicy(apiUrl: string): Plugin {
           `script-src 'self' ${hashes.join(' ')}`,
           "style-src 'self' https://fonts.googleapis.com",
           "font-src 'self' https://fonts.gstatic.com",
-          "img-src 'self' data:",
+          "img-src 'self' data: https:",
           `connect-src 'self' ${new URL(apiUrl).origin}`,
           "object-src 'none'",
           "base-uri 'self'",

@@ -1,15 +1,19 @@
 import type {
   Pagination,
   Product,
+  ProductDetail,
   ProductListResponse,
 } from '@dealpulse/contracts';
-import { mockProducts } from '@/lib/mock-data';
+import { findMockProductDetail, mockProducts } from '@/lib/mock-data';
 import { API_BASE_URL } from '@/lib/api-config';
 
 export class ProductFetchError extends Error {
-  constructor(message: string) {
+  status?: number;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'ProductFetchError';
+    this.status = status;
   }
 }
 
@@ -26,6 +30,11 @@ export interface ProductsResult {
   pagination?: Pagination;
 }
 
+export interface ProductDetailResult {
+  product: ProductDetail;
+  source: 'api' | 'mock';
+}
+
 export async function fetchProducts(
   params: FetchProductsParams = {},
 ): Promise<ProductsResult> {
@@ -39,7 +48,10 @@ export async function fetchProducts(
     const response = await fetch(url.toString());
 
     if (!response.ok) {
-      throw new ProductFetchError(`Failed to fetch products (${response.status})`);
+      throw new ProductFetchError(
+        `Failed to fetch products (${response.status})`,
+        response.status,
+      );
     }
 
     const data = (await response.json()) as ProductListResponse;
@@ -61,9 +73,54 @@ export async function fetchProducts(
 
     console.warn('[fetchProducts] API unavailable, using mock fallback.', error);
     const search = params.search?.toLowerCase() ?? '';
-    const products = mockProducts.filter(({ name, category }) =>
-      `${name} ${category}`.toLowerCase().includes(search),
+    const category = params.category?.toLowerCase() ?? '';
+    const products = mockProducts.filter(
+      ({ name, category: productCategory }) =>
+        `${name} ${productCategory}`.toLowerCase().includes(search) &&
+        (!category || productCategory.toLowerCase() === category),
     );
     return { products, source: 'mock' };
+  }
+}
+
+export async function fetchProductById(
+  id: string,
+): Promise<ProductDetailResult> {
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/products/${encodeURIComponent(id)}`,
+    );
+
+    if (!response.ok) {
+      throw new ProductFetchError(
+        `Failed to fetch product (${response.status})`,
+        response.status,
+      );
+    }
+
+    const data = (await response.json()) as ProductDetail;
+
+    if (!data || typeof data.id !== 'string' || !Array.isArray(data.priceHistory)) {
+      throw new ProductFetchError('Invalid product response');
+    }
+
+    return {
+      product: {
+        ...data,
+        offers: Array.isArray(data.offers) ? data.offers : [],
+      },
+      source: 'api',
+    };
+  } catch (error) {
+    if (error instanceof ProductFetchError || !import.meta.env.DEV) {
+      throw error;
+    }
+
+    console.warn('[fetchProductById] API unavailable, using mock fallback.', error);
+    const mockDetail = findMockProductDetail(id);
+    if (!mockDetail) {
+      throw new ProductFetchError('Product not found', 404);
+    }
+    return { product: mockDetail, source: 'mock' };
   }
 }

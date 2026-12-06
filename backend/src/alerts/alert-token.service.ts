@@ -1,11 +1,9 @@
-import { Injectable } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { PENDING_ALERT_TTL_MS } from '../common/constants';
 
 export type AlertAction = 'confirm' | 'unsubscribe';
 
 /** Signed links sent by e-mail: nobody can forge one for another alert. */
-@Injectable()
 export class AlertTokenService {
   // Without a configured secret (development), links die with the process
   private readonly secret =
