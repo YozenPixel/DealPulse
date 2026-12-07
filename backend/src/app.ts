@@ -9,6 +9,7 @@ import { AlertSignupQuota } from './alerts/alert-signup-quota';
 import { AlertTokenService } from './alerts/alert-token.service';
 import { MailerService } from './alerts/mailer.service';
 import { OutboxService } from './alerts/outbox.service';
+import { MailDispatchBudget } from './alerts/mail-dispatch-budget';
 import { ResendMailTransport } from './alerts/resend-mail-transport';
 import {
   Environment,
@@ -83,7 +84,10 @@ export function createApp(
     throw new Error('Real mail transport is not configured');
   }
   const mailer = new MailerService(transport);
-  const outbox = new OutboxService(prisma, mailer, tokens);
+  const budget = transport
+    ? new MailDispatchBudget(prisma, env.MAIL_ATTEMPTS_PER_MINUTE)
+    : undefined;
+  const outbox = new OutboxService(prisma, mailer, tokens, budget);
   const products = new ProductsService(prisma);
   const evaluation = new AlertEvaluationService(prisma, outbox);
   const ingestion = new IngestionService(prisma, evaluation, products);

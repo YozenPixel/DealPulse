@@ -23,3 +23,4 @@ GRANT USAGE ON SEQUENCE public."OutboxEmail_id_seq", public."NotificationLog_id_
 
 -- The internal API does not accept signups.
 GRANT SELECT, INSERT, UPDATE, DELETE ON public."AlertSignupQuota" TO dealpulse_api_public;
+GRANT SELECT, INSERT, UPDATE ON public."MailDispatchBudget" TO dealpulse_api_public, dealpulse_api_internal;

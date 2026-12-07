@@ -29,6 +29,12 @@ const envSchema = z.object({
   /** Base URL of the frontend, used in those links. */
   FRONTEND_URL: z.string().optional(),
   MAIL_TRANSPORT: z.enum(['simulation', 'resend']).default('simulation'),
+  MAIL_ATTEMPTS_PER_MINUTE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1000)
+    .default(10),
   RESEND_API_KEY: z.string().trim().min(1).optional(),
   MAIL_FROM: z.email().optional(),
   /** Listening address. Defaults to loopback outside production. */

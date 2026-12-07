@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailerService } from './mailer.service';
 import { MailTransportError } from './mail-transport';
+import type { MailDispatchBudget } from './mail-dispatch-budget';
 import { AlertTokenService } from './alert-token.service';
 import { createLogger } from '../common/logger';
 import {
@@ -46,6 +47,7 @@ export class OutboxService {
     private readonly prisma: PrismaService,
     private readonly mailer: MailerService,
     private readonly tokens: AlertTokenService,
+    private readonly budget?: Pick<MailDispatchBudget, 'reserve'>,
   ) {}
 
   start() {
@@ -112,9 +114,10 @@ export class OutboxService {
 
   private async deliver(email: DueEmail) {
     // Lease the row: another instance reading it now will skip it
+    const leaseExpiresAt = new Date(Date.now() + OUTBOX_LEASE_MS);
     const claim = await this.prisma.outboxEmail.updateMany({
       where: { id: email.id, nextAttemptAt: email.nextAttemptAt },
-      data: { nextAttemptAt: new Date(Date.now() + OUTBOX_LEASE_MS) },
+      data: { nextAttemptAt: leaseExpiresAt },
     });
     if (claim.count === 0) return;
 
@@ -123,11 +126,36 @@ export class OutboxService {
       ...(email.payload as object),
     } as OutboxMessage;
 
+    const expiresAt = email.createdAt.getTime() + MAX_MESSAGE_AGE_MS;
+    if (Date.now() >= expiresAt) {
+      await this.postpone(email, message, new MailTransportError(false));
+      return;
+    }
+
+    // A database failure leaves the lease to expire without calling the provider.
+    const retryAt = await this.budget?.reserve();
+    // A reservation can wait behind another worker; recheck before any send.
+    if (Date.now() >= expiresAt) {
+      await this.postpone(email, message, new MailTransportError(false));
+      return;
+    }
+    if (retryAt) {
+      await this.prisma.outboxEmail.updateMany({
+        where: { id: email.id, nextAttemptAt: leaseExpiresAt },
+        data: {
+          nextAttemptAt: new Date(
+            Math.min(
+              expiresAt,
+              Math.max(retryAt.getTime(), Date.now() + OUTBOX_INTERVAL_MS),
+            ),
+          ),
+        },
+      });
+      return;
+    }
+
     let subject: string | undefined;
     try {
-      if (Date.now() - email.createdAt.getTime() >= MAX_MESSAGE_AGE_MS) {
-        throw new MailTransportError(false);
-      }
       subject = await this.send(email, message);
     } catch (error) {
       await this.postpone(email, message, error);

@@ -109,3 +109,10 @@ model AlertSignupQuota {
 
   @@id([windowStart, bucket])
 }
+
+/// Single shared fixed-window counter for real mail transport attempts.
+model MailDispatchBudget {
+  id          Int      @id
+  windowStart DateTime
+  count       Int
+}

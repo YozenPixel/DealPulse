@@ -81,6 +81,41 @@ describe('OutboxService', () => {
     expect(mailer.sendPriceAlertEmail).not.toHaveBeenCalled();
   });
 
+  it('defers a budget-blocked retry without consuming an attempt', async () => {
+    const retryAt = new Date(Date.now() + 60_000);
+    const reserve = jest.fn().mockResolvedValue(retryAt);
+    const worker = new OutboxService(
+      prisma as unknown as PrismaService,
+      mailer as unknown as MailerService,
+      new AlertTokenService(),
+      { reserve },
+    );
+    prisma.outboxEmail.findMany.mockResolvedValue([queued(2)]);
+    await worker.deliverDue();
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(mailer.sendPriceAlertEmail).not.toHaveBeenCalled();
+    expect(prisma.outboxEmail.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.outboxEmail.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 5, nextAttemptAt: expect.any(Date) as unknown },
+      data: { nextAttemptAt: retryAt },
+    });
+  });
+
+  it('does not dispatch when the budget cannot be verified', async () => {
+    const reserve = jest
+      .fn()
+      .mockRejectedValue(new Error('Database unavailable'));
+    const worker = new OutboxService(
+      prisma as unknown as PrismaService,
+      mailer as unknown as MailerService,
+      new AlertTokenService(),
+      { reserve },
+    );
+    await expect(worker.deliverDue()).rejects.toThrow('Database unavailable');
+    expect(mailer.sendPriceAlertEmail).not.toHaveBeenCalled();
+    expect(prisma.outboxEmail.updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     () => Promise.reject(new Error('provider down')),
     () => Promise.resolve({ success: false }),

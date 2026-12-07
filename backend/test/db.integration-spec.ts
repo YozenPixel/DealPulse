@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import { createApp, type AppContext } from './../src/app';
 import { validateEnvironment } from './../src/common/config/env.validation';
 import { PrismaService } from './../src/prisma/prisma.service';
+import { MailDispatchBudget } from './../src/alerts/mail-dispatch-budget';
+import { OutboxService } from './../src/alerts/outbox.service';
+import { MailerService } from './../src/alerts/mailer.service';
 
 const KEY = 'db-test-key-0123456789';
 
@@ -80,6 +83,94 @@ describe('API on a real PostgreSQL', () => {
 
   const daysAgo = (days: number) =>
     new Date(Date.now() - days * 86_400_000).toISOString();
+
+  it('limits sends across two workers and defers the remaining retry', async () => {
+    const send = jest.fn().mockResolvedValue({ providerMessageId: 'fake' });
+    const mailer = new MailerService({ send });
+    const worker = () =>
+      new OutboxService(
+        ctx.prisma,
+        mailer,
+        ctx.tokens,
+        new MailDispatchBudget(ctx.prisma, 2),
+      );
+    const secondConnection = new PrismaService(testDatabaseUrl());
+    const other = new OutboxService(
+      secondConnection,
+      mailer,
+      ctx.tokens,
+      new MailDispatchBudget(secondConnection, 2),
+    );
+    const email = 'dispatch-budget@example.com';
+    try {
+      const alert = await ctx.prisma.priceAlert.create({
+        data: { email, emailKey: email, productName: 'Test' },
+      });
+      await ctx.prisma.outboxEmail.createMany({
+        data: [0, 1, 2].map((i) => ({
+          alertId: alert.id,
+          kind: i === 0 ? 'CONFIRMATION' : 'PRICE_ALERT',
+          payload: {
+            productName: 'Test',
+            currentPrice: 90,
+            targetPrice: 100,
+            previousNotifiedAt: null,
+          },
+          attempts: 1,
+        })),
+      });
+      // Avoid starting the concurrency check at the end of a fixed UTC window.
+      const untilBoundary = 60_000 - (Date.now() % 60_000);
+      if (untilBoundary < 2_000)
+        await new Promise((resolve) => setTimeout(resolve, untilBoundary + 50));
+      await Promise.all([worker().deliverDue(), other.deliverDue()]);
+      expect(send).toHaveBeenCalledTimes(2);
+      const pending = await ctx.prisma.outboxEmail.findMany({
+        where: { alertId: alert.id },
+      });
+      expect(pending).toHaveLength(1);
+      expect(pending[0].attempts).toBe(1);
+      expect(pending[0].nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+      expect(
+        await ctx.prisma.mailDispatchBudget.findUnique({ where: { id: 1 } }),
+      ).toMatchObject({ count: 2 });
+
+      // Expire the deferred job while the current budget is still saturated.
+      await ctx.prisma.outboxEmail.update({
+        where: { id: pending[0].id },
+        data: {
+          createdAt: new Date(Date.now() - 86_400_000),
+          nextAttemptAt: new Date(0),
+        },
+      });
+      await other.deliverDue();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(
+        await ctx.prisma.outboxEmail.findUnique({
+          where: { id: pending[0].id },
+        }),
+      ).toBeNull();
+      expect(
+        await ctx.prisma.mailDispatchBudget.findUnique({ where: { id: 1 } }),
+      ).toMatchObject({ count: 2 });
+
+      await ctx.prisma.mailDispatchBudget.update({
+        where: { id: 1 },
+        data: { windowStart: new Date(0) },
+      });
+      await expect(
+        new MailDispatchBudget(secondConnection, 2).reserve(),
+      ).resolves.toBeNull();
+      expect(
+        await ctx.prisma.mailDispatchBudget.findUnique({ where: { id: 1 } }),
+      ).toMatchObject({ count: 1 });
+    } finally {
+      await secondConnection.disconnect();
+      await ctx.prisma.notificationLog.deleteMany({ where: { email } });
+      await ctx.prisma.priceAlert.deleteMany({ where: { email } });
+      await ctx.prisma.mailDispatchBudget.deleteMany();
+    }
+  });
 
   it('admits a non-owner runtime role and refuses excessive privileges in PostgreSQL', async () => {
     const initial = process.env.NODE_ENV;
