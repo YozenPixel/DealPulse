@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createApp, type AppContext } from './../src/app';
 import { validateEnvironment } from './../src/common/config/env.validation';
+import { PrismaService } from './../src/prisma/prisma.service';
 
 const KEY = 'db-test-key-0123456789';
 
@@ -79,6 +80,54 @@ describe('API on a real PostgreSQL', () => {
 
   const daysAgo = (days: number) =>
     new Date(Date.now() - days * 86_400_000).toISOString();
+
+  it('admits a non-owner runtime role and refuses excessive privileges in PostgreSQL', async () => {
+    const initial = process.env.NODE_ENV;
+    const url = new URL(testDatabaseUrl());
+    url.username = 'dealpulse_runtime_check';
+    url.password = '';
+    await ctx.prisma.$executeRaw`CREATE ROLE dealpulse_runtime_check LOGIN`;
+    const runtime = new PrismaService(url.toString());
+    try {
+      process.env.NODE_ENV = 'production';
+      await expect(runtime.connect()).resolves.toBeUndefined();
+      await expect(ctx.prisma.assertLimitedRole()).rejects.toThrow(
+        'too privileged',
+      );
+      await ctx.prisma
+        .$executeRaw`GRANT CREATE ON SCHEMA public TO dealpulse_runtime_check`;
+      await expect(runtime.assertLimitedRole()).rejects.toThrow(
+        'too privileged',
+      );
+      await ctx.prisma
+        .$executeRaw`REVOKE CREATE ON SCHEMA public FROM dealpulse_runtime_check`;
+      await ctx.prisma
+        .$executeRaw`GRANT pg_read_all_data TO dealpulse_runtime_check`;
+      await expect(runtime.assertLimitedRole()).rejects.toThrow(
+        'too privileged',
+      );
+      await ctx.prisma
+        .$executeRaw`REVOKE pg_read_all_data FROM dealpulse_runtime_check`;
+      await ctx.prisma
+        .$executeRaw`CREATE TABLE public.runtime_ownership_check (id integer)`;
+      await ctx.prisma
+        .$executeRaw`ALTER TABLE public.runtime_ownership_check OWNER TO dealpulse_runtime_check`;
+      await expect(runtime.assertLimitedRole()).rejects.toThrow(
+        'too privileged',
+      );
+      await ctx.prisma.$executeRaw`DROP TABLE public.runtime_ownership_check`;
+      await expect(runtime.assertLimitedRole()).resolves.toBeUndefined();
+    } finally {
+      if (initial === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = initial;
+      await runtime.disconnect();
+      await ctx.prisma
+        .$executeRaw`DROP TABLE IF EXISTS public.runtime_ownership_check`;
+      await ctx.prisma
+        .$executeRaw`REVOKE CREATE ON SCHEMA public FROM dealpulse_runtime_check`;
+      await ctx.prisma.$executeRaw`DROP ROLE dealpulse_runtime_check`;
+    }
+  });
 
   it('shares the signup quota between app instances and rolls back rejected reservations', async () => {
     const env = validateEnvironment({
