@@ -24,6 +24,9 @@ const envSchema = z.object({
   ALERT_TOKEN_SECRET: z.string().min(32).optional(),
   /** Base URL of the frontend, used in those links. */
   FRONTEND_URL: z.string().optional(),
+  MAIL_TRANSPORT: z.enum(['simulation', 'resend']).default('simulation'),
+  RESEND_API_KEY: z.string().trim().min(1).optional(),
+  MAIL_FROM: z.email().optional(),
   /** Listening address. Defaults to loopback outside production. */
   HOST: z.string().optional(),
   /** Number of reverse proxies in front of the API (for client IPs). */
@@ -45,10 +48,40 @@ function productionErrors(env: EnvironmentVariables): string[] {
   if (!env.ADMIN_API_KEY) {
     errors.push('  - ADMIN_API_KEY: required in production');
   }
+  if (env.MAIL_TRANSPORT !== 'resend') {
+    errors.push('  - MAIL_TRANSPORT: resend is required in production');
+  }
   if (!env.CORS_ORIGIN || env.CORS_ORIGIN.includes('*')) {
     errors.push(
       '  - CORS_ORIGIN: list the exact frontend origins in production',
     );
+  }
+  return errors;
+}
+
+function mailErrors(env: EnvironmentVariables): string[] {
+  if (env.MAIL_TRANSPORT !== 'resend') return [];
+  const errors: string[] = [];
+  for (const name of [
+    'RESEND_API_KEY',
+    'MAIL_FROM',
+    'ALERT_TOKEN_SECRET',
+  ] as const) {
+    if (!env[name]) errors.push(`  - ${name}: required for real email`);
+  }
+  let frontend: URL | undefined;
+  try {
+    frontend = new URL(env.FRONTEND_URL ?? '');
+  } catch {
+    // The shared error below keeps the configured value out of the logs.
+  }
+  if (
+    !frontend ||
+    frontend.protocol !== 'https:' ||
+    frontend.username ||
+    frontend.password
+  ) {
+    errors.push('  - FRONTEND_URL: an HTTPS URL is required for real email');
   }
   return errors;
 }
@@ -67,7 +100,7 @@ export function validateEnvironment(
       );
     }
   } else {
-    messages.push(...productionErrors(parsed.data));
+    messages.push(...productionErrors(parsed.data), ...mailErrors(parsed.data));
   }
 
   if (messages.length > 0) {

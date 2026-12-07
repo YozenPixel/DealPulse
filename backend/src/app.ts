@@ -7,6 +7,7 @@ import { AlertSubscriptionService } from './alerts/alert-subscription.service';
 import { AlertTokenService } from './alerts/alert-token.service';
 import { MailerService } from './alerts/mailer.service';
 import { OutboxService } from './alerts/outbox.service';
+import { ResendMailTransport } from './alerts/resend-mail-transport';
 import {
   Environment,
   type EnvironmentVariables,
@@ -64,8 +65,21 @@ export function createApp(
   env: EnvironmentVariables,
   prisma: PrismaService = new PrismaService(),
 ): AppContext {
-  const tokens = new AlertTokenService();
-  const mailer = new MailerService();
+  const tokens = new AlertTokenService(
+    env.ALERT_TOKEN_SECRET,
+    env.FRONTEND_URL,
+  );
+  const transport =
+    env.MAIL_TRANSPORT === 'resend' && env.RESEND_API_KEY && env.MAIL_FROM
+      ? new ResendMailTransport(env.RESEND_API_KEY, env.MAIL_FROM)
+      : undefined;
+  if (
+    !transport &&
+    (env.MAIL_TRANSPORT === 'resend' || env.NODE_ENV === Environment.Production)
+  ) {
+    throw new Error('Real mail transport is not configured');
+  }
+  const mailer = new MailerService(transport);
   const outbox = new OutboxService(prisma, mailer, tokens);
   const products = new ProductsService(prisma);
   const evaluation = new AlertEvaluationService(prisma, outbox);

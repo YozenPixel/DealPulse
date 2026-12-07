@@ -2,14 +2,14 @@
 
 **Plateforme de Surveillance des Prix et d'Alertes E-Commerce**
 
-DealPulse agrège les historiques de prix, calcule les tendances et met les alertes de prix en file d'attente. Le monorepo TypeScript réunit une SPA Vite/React et une API Hono/Zod avec Prisma et PostgreSQL. L'envoi d'emails reste simulé.
+DealPulse agrège les historiques de prix, calcule les tendances et met les alertes de prix en file d'attente. Le monorepo TypeScript réunit une SPA Vite/React et une API Hono/Zod avec Prisma et PostgreSQL. Les emails sont simulés par défaut en développement et envoyés via Resend en production.
 
 ---
 
 ## Fonctionnalités Principales
 
 - **Suivi et Historique des Prix** — Consultation des évolutions de prix dans le temps avec calcul automatique de tendance (hausse/baisse en pourcentage).
-- **Moteur d'Alertes Personnalisées** — Définition de seuils de prix cibles par produit avec moteur d'évaluation automatique et dispatch de notifications (simulées via `MailerService` avec journal d'audit).
+- **Moteur d'Alertes Personnalisées** — Seuils de prix par produit, évaluation automatique et envoi asynchrone des notifications avec journal d'audit.
 - **Pipeline d'Ingestion & Scraping** — Endpoint d'ingestion par lots (`POST /products/ingest`) et connecteur crawler (Playwright) déclenchant immédiatement la réévaluation des alertes en cas de baisse.
 - **Tableau de Bord Réactif** — Interface avec recherche instantanée, mode sombre/clair, graphiques sparkline SVG accessibles et état serveur synchronisé via TanStack Query.
 - **Sécurité & Résilience** — En-têtes de sécurité, quotas en mémoire, validation des entrées et de la configuration avec Zod.
@@ -304,7 +304,9 @@ Une alerte n'est active qu'après **confirmation** : le lien reçu expire après
 
 Aucune requête n'attend l'envoi : chaque email est mis en file (table `OutboxEmail`) dans la même transaction que la décision, puis expédié par l'API toutes les 5 secondes. Un échec est retenté après 1, 4, 9 puis 16 minutes ; au 5e échec l'email est abandonné ; une alerte de prix est alors notée `FAILED` dans l'historique et redevient éligible à l'évaluation suivante. La livraison est « au moins une fois » : un arrêt entre l'envoi et son enregistrement peut provoquer un doublon.
 
-L'envoi étant simulé, les liens sont affichés dans la console de l'API hors production. En production, **aucune alerte ne peut être confirmée tant qu'un service d'envoi n'est pas branché** dans `MailerService`.
+**Configurer les emails :** vérifiez votre domaine dans Resend, définissez `MAIL_TRANSPORT=resend`, `MAIL_FROM` (adresse seule sur ce domaine) et `RESEND_API_KEY` côté serveur. Configurez aussi `FRONTEND_URL` en HTTPS et un `ALERT_TOKEN_SECRET` persistant. Le démarrage en production refuse le mode simulation. En développement, la simulation n'envoie rien et affiche les liens dans la console.
+
+L'outbox réessaie les erreurs temporaires avec la même clé et les mêmes liens, puis abandonne les messages vieux de 24 heures au plus tard. Un refus définitif n'est pas réessayé. Évitez de modifier l'expéditeur, l'URL des liens, le secret ou le modèle de message pendant qu'un envoi est en reprise. `SENT` signifie accepté par Resend en mode réel, pas reçu en boîte. En préproduction, vérifiez le parcours avec une boîte contrôlée avant d'ouvrir les inscriptions au public.
 
 | Type d'alerte | Notification quand |
 |---|---|
@@ -312,7 +314,7 @@ L'envoi étant simulé, les liens sont affichés dans la console de l'API hors p
 | Produit sans prix cible | Le meilleur prix vient de baisser |
 | Générale (`productId: "general"`) | Le prix de n'importe quel produit baisse |
 
-Une même alerte notifie au plus une fois toutes les 24 heures . Passé ce délai, seule une baisse encore d'actualité est signalée. Les emails sont **simulés** : ils sont écrits dans les journaux, pas envoyés.
+Une même alerte notifie au plus une fois toutes les 24 heures. Passé ce délai, seule une baisse encore d'actualité est signalée.
 
 ---
 
@@ -356,6 +358,6 @@ npm run lint:all
 ## Roadmap
 
 - [ ] Support d'authentification utilisateur (JWT / OAuth2).
-- [ ] Connecteur d'envoi d'emails réel (Resend, SendGrid ou SMTP).
+- [ ] Valider l'envoi Resend de bout en bout en préproduction et protéger l'inscription publique contre les abus.
 - [ ] Webhook de notification (Discord, Slack, Telegram).
 - [ ] Planifier la CLI de collecte après validation des sources marchandes.

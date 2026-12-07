@@ -6,8 +6,12 @@ export type AlertAction = 'confirm' | 'unsubscribe';
 /** Signed links sent by e-mail: nobody can forge one for another alert. */
 export class AlertTokenService {
   // Without a configured secret (development), links die with the process
-  private readonly secret =
-    process.env.ALERT_TOKEN_SECRET || randomBytes(32).toString('hex');
+  constructor(
+    private readonly secret = process.env.ALERT_TOKEN_SECRET ||
+      randomBytes(32).toString('hex'),
+    private readonly frontendUrl = process.env.FRONTEND_URL ||
+      'http://localhost:3000',
+  ) {}
 
   sign(alertId: number, action: AlertAction, now = Date.now()): string {
     // Unsubscribe links never expire
@@ -35,10 +39,9 @@ export class AlertTokenService {
     return Number(id);
   }
 
-  link(alertId: number, action: AlertAction): string {
-    const base = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const url = new URL(`/alerts/${action}`, base);
-    url.searchParams.set('token', this.sign(alertId, action));
+  link(alertId: number, action: AlertAction, issuedAt = Date.now()): string {
+    const url = new URL(`/alerts/${action}`, this.frontendUrl);
+    url.searchParams.set('token', this.sign(alertId, action, issuedAt));
     return url.toString();
   }
 

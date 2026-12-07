@@ -1,4 +1,5 @@
 import { createLogger } from '../common/logger';
+import type { MailTransport } from './mail-transport';
 import {
   maskEmail,
   removeLinks,
@@ -8,6 +9,7 @@ import {
 const safeName = (name: string) => removeLinks(stripControlChars(name));
 
 export interface SendAlertEmailParams {
+  idempotencyKey: string;
   email: string;
   productName: string;
   currentPrice: number;
@@ -17,6 +19,7 @@ export interface SendAlertEmailParams {
 }
 
 export interface SendConfirmationParams {
+  idempotencyKey: string;
   email: string;
   productName: string;
   confirmUrl: string;
@@ -34,7 +37,9 @@ export interface EmailDispatchResult {
 export class MailerService {
   private readonly logger = createLogger('MailerService');
 
-  sendPriceAlertEmail(
+  constructor(private readonly transport?: MailTransport) {}
+
+  async sendPriceAlertEmail(
     params: SendAlertEmailParams,
   ): Promise<EmailDispatchResult> {
     const currency = params.currency ?? 'EUR';
@@ -45,7 +50,6 @@ export class MailerService {
 
     const productName = safeName(params.productName);
     const subject = `[DealPulse] Baisse de prix détectée : ${productName} à ${formattedPrice} !`;
-    const messageId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
     const messageContent = [
       `Bonjour,`,
@@ -59,42 +63,66 @@ export class MailerService {
       `Ne plus recevoir d'alertes : ${params.unsubscribeUrl}`,
     ].join('\n');
 
+    const { providerMessageId: messageId } = this.transport
+      ? await this.transport.send({
+          to: params.email,
+          subject,
+          text: messageContent,
+          idempotencyKey: params.idempotencyKey,
+        })
+      : { providerMessageId: `simulation/${params.idempotencyKey}` };
+
     // Structured notification log for dev; no address or body in the logs
     this.logger.log({
-      type: 'NOTIFICATION_DISPATCH',
+      type: this.transport ? 'MAIL_ACCEPTED' : 'MAIL_SIMULATED',
       messageId,
       recipient: maskEmail(params.email),
-      subject,
       contentLength: messageContent.length,
     });
 
     this.logDevelopmentLinks({ désabonnement: params.unsubscribeUrl });
 
-    return Promise.resolve({
+    return {
       success: true,
       messageId,
       recipient: params.email,
       subject,
       timestamp: new Date().toISOString(),
-    });
+    };
   }
 
-  sendConfirmationEmail(params: SendConfirmationParams): Promise<void> {
+  async sendConfirmationEmail(params: SendConfirmationParams): Promise<void> {
+    const subject = `[DealPulse] Confirmez votre alerte : ${safeName(params.productName)}`;
+    const text = [
+      'Bonjour,',
+      '',
+      'Pour activer votre alerte DealPulse, confirmez votre demande :',
+      params.confirmUrl,
+      '',
+      'Si vous ne l’avez pas demandée, vous pouvez ignorer ce message.',
+      `Ne plus recevoir d’alertes : ${params.unsubscribeUrl}`,
+    ].join('\n');
+    if (this.transport) {
+      await this.transport.send({
+        to: params.email,
+        subject,
+        text,
+        idempotencyKey: params.idempotencyKey,
+      });
+    }
     this.logger.log({
-      type: 'CONFIRMATION_DISPATCH',
+      type: this.transport ? 'CONFIRMATION_ACCEPTED' : 'CONFIRMATION_SIMULATED',
       recipient: maskEmail(params.email),
-      subject: `[DealPulse] Confirmez votre alerte : ${safeName(params.productName)}`,
     });
     this.logDevelopmentLinks({
       confirmation: params.confirmUrl,
       désabonnement: params.unsubscribeUrl,
     });
-    return Promise.resolve();
   }
 
-  /** No e-mail is sent yet: outside production, the links are printed. */
+  /** Only the local simulation prints links for manual testing. */
   private logDevelopmentLinks(links: Record<string, string>) {
-    if (process.env.NODE_ENV === 'production') return;
+    if (this.transport || process.env.NODE_ENV === 'production') return;
     for (const [name, url] of Object.entries(links)) {
       this.logger.log(`[dev] Lien de ${name} : ${url}`);
     }

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailerService } from './mailer.service';
+import { MailTransportError } from './mail-transport';
 import { AlertTokenService } from './alert-token.service';
 import { createLogger } from '../common/logger';
 import {
@@ -22,6 +23,8 @@ export type OutboxMessage =
     };
 
 const BATCH = 50;
+// Conservatively bound attempts by the provider's idempotency window from enqueue time.
+const MAX_MESSAGE_AGE_MS = 24 * 60 * 60 * 1000;
 
 type DueEmail = Prisma.OutboxEmailGetPayload<{
   include: { alert: { select: { email: true; emailKey: true } } };
@@ -122,6 +125,9 @@ export class OutboxService {
 
     let subject: string | undefined;
     try {
+      if (Date.now() - email.createdAt.getTime() >= MAX_MESSAGE_AGE_MS) {
+        throw new MailTransportError(false);
+      }
       subject = await this.send(email, message);
     } catch (error) {
       await this.postpone(email, message, error);
@@ -133,16 +139,19 @@ export class OutboxService {
 
   /** The subject of a price alert; throws when nothing was sent. */
   private async send(
-    { alertId, alert }: DueEmail,
+    { id, alertId, alert, createdAt }: DueEmail,
     message: OutboxMessage,
   ): Promise<string | undefined> {
-    const unsubscribeUrl = this.tokens.link(alertId, 'unsubscribe');
+    const issuedAt = createdAt.getTime();
+    const idempotencyKey = `dealpulse/${id}/${issuedAt}`;
+    const unsubscribeUrl = this.tokens.link(alertId, 'unsubscribe', issuedAt);
 
     if (message.kind === 'CONFIRMATION') {
       await this.mailer.sendConfirmationEmail({
         email: alert.email,
+        idempotencyKey,
         productName: message.productName,
-        confirmUrl: this.tokens.link(alertId, 'confirm'),
+        confirmUrl: this.tokens.link(alertId, 'confirm', issuedAt),
         unsubscribeUrl,
       });
       return;
@@ -150,6 +159,7 @@ export class OutboxService {
 
     const dispatch = await this.mailer.sendPriceAlertEmail({
       email: alert.email,
+      idempotencyKey,
       productName: message.productName,
       currentPrice: message.currentPrice,
       targetPrice: message.targetPrice,
@@ -171,7 +181,10 @@ export class OutboxService {
       `E-mail #${email.id} not sent (${reason}), attempt ${attempts}/${MAX_EMAIL_ATTEMPTS}`,
     );
 
-    if (attempts >= MAX_EMAIL_ATTEMPTS) {
+    if (
+      attempts >= MAX_EMAIL_ATTEMPTS ||
+      (error instanceof MailTransportError && !error.retryable)
+    ) {
       await this.finish(email, message, 'FAILED');
       return;
     }
