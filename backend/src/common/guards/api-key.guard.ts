@@ -19,12 +19,24 @@ export function assertApiKey(providedKey: string | undefined): void {
     throw new UnauthorizedError('ADMIN_API_KEY is not configured');
   }
 
+  assertMatchingKey(providedKey, expected);
+}
+
+function assertMatchingKey(providedKey: string | undefined, expected: string) {
   const provided = Buffer.from(providedKey ?? '');
   const wanted = Buffer.from(expected);
 
   if (provided.length !== wanted.length || !timingSafeEqual(provided, wanted)) {
     throw new UnauthorizedError('Invalid or missing API key');
   }
+}
+
+export function requireConfiguredKey(expected?: string): MiddlewareHandler {
+  return async (c, next) => {
+    if (!expected) throw new UnauthorizedError('Invalid or missing API key');
+    assertMatchingKey(c.req.header('x-api-key'), expected);
+    await next();
+  };
 }
 
 export const requireApiKey: MiddlewareHandler = async (c, next) => {

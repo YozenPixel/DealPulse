@@ -1,8 +1,8 @@
-import type { StaleOffer, StaleOffersResponse } from '@dealpulse/contracts';
-import { assertSafeApiUrl } from './url-guard';
-import type { OfferAdapter } from './adapters/adapter';
-import { AliExpressAdapter } from './adapters/aliexpress-adapter';
-import { PlaywrightAdapter } from './adapters/playwright-adapter';
+import type { StaleOffer, StaleOffersResponse } from "@dealpulse/contracts";
+import { assertSafeApiUrl } from "./url-guard";
+import type { OfferAdapter } from "./adapters/adapter";
+import { AliExpressAdapter } from "./adapters/aliexpress-adapter";
+import { PlaywrightAdapter } from "./adapters/playwright-adapter";
 
 export interface SyncOptions {
   apiUrl?: string;
@@ -28,8 +28,10 @@ function pickAdapter(
 export async function syncStaleOffers(
   options: SyncOptions = {},
 ): Promise<SyncReport> {
-  const apiUrl = options.apiUrl ?? process.env.API_URL ?? 'http://localhost:4000';
-  const apiKey = options.apiKey ?? process.env.ADMIN_API_KEY;
+  const apiUrl =
+    options.apiUrl ?? process.env.API_URL ?? "http://localhost:4000";
+  const apiKey =
+    options.apiKey ?? process.env.CRAWLER_API_KEY ?? process.env.ADMIN_API_KEY;
   const limit = options.limit ?? 25;
   const fetchImpl = options.fetchImpl ?? fetch;
   const adapters = options.adapters ?? [
@@ -39,8 +41,8 @@ export async function syncStaleOffers(
 
   assertSafeApiUrl(apiUrl, Boolean(apiKey));
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(apiKey ? { 'x-api-key': apiKey } : {}),
+    "Content-Type": "application/json",
+    ...(apiKey ? { "x-api-key": apiKey } : {}),
   };
 
   const staleRes = await fetchImpl(`${apiUrl}/offers/stale?limit=${limit}`, {
@@ -69,9 +71,9 @@ export async function syncStaleOffers(
       const result = await adapter.fetchOffer(offer);
       if (result.price <= 0) {
         await fetchImpl(`${apiUrl}/offers/${offer.id}/check-failed`, {
-          method: 'POST',
+          method: "POST",
           headers,
-          body: JSON.stringify({ error: 'Out of stock or price unavailable' }),
+          body: JSON.stringify({ error: "Out of stock or price unavailable" }),
         });
         failed++;
         continue;
@@ -92,9 +94,9 @@ export async function syncStaleOffers(
     } catch (error) {
       failed++;
       const message =
-        error instanceof Error ? error.message : 'Offer sync failed';
+        error instanceof Error ? error.message : "Offer sync failed";
       await fetchImpl(`${apiUrl}/offers/${offer.id}/check-failed`, {
-        method: 'POST',
+        method: "POST",
         headers,
         body: JSON.stringify({ error: message.slice(0, 300) }),
       });
@@ -103,7 +105,7 @@ export async function syncStaleOffers(
 
   if (batch.length > 0) {
     const ingestRes = await fetchImpl(`${apiUrl}/products/ingest`, {
-      method: 'POST',
+      method: "POST",
       headers,
       body: JSON.stringify(batch),
     });

@@ -1,6 +1,7 @@
 import { createApp } from './../src/app';
 import { validateEnvironment } from './../src/common/config/env.validation';
 import { PrismaService } from './../src/prisma/prisma.service';
+import { MAX_BODY_BYTES } from './../src/common/http/validation';
 
 const KEY = 'e2e-test-key-0123456789';
 const ORIGIN = 'http://localhost:3000';
@@ -23,6 +24,67 @@ const prisma = {
     update: jest.fn(),
   },
 };
+
+describe('Production API exposure', () => {
+  const production = {
+    NODE_ENV: 'production',
+    ALLOWED_HOSTS: 'api.example.com',
+    CORS_ORIGIN: 'https://app.example.com',
+    FRONTEND_URL: 'https://app.example.com',
+    ALERT_TOKEN_SECRET: 's'.repeat(32),
+    MAIL_TRANSPORT: 'resend',
+    RESEND_API_KEY: 'test-key',
+    MAIL_FROM: 'alerts@example.com',
+  };
+  const admin = 'a'.repeat(32);
+  const crawler = 'c'.repeat(32);
+  const build = (config: Record<string, string>) =>
+    createApp(
+      validateEnvironment({ ...production, ...config }),
+      prisma as unknown as PrismaService,
+    ).app;
+  const headers = (key: string) => ({
+    Host: 'api.example.com',
+    'x-api-key': key,
+    'Content-Type': 'application/json',
+  });
+
+  it.each([
+    ['GET', '/alerts/history'],
+    ['GET', '/alerts'],
+    ['GET', '/offers/stale'],
+    ['POST', '/products/ingest'],
+    ['POST', '/alerts'],
+  ])('does not expose %s %s on the public deployment', async (method, path) => {
+    const response = await build({}).request(path, {
+      method,
+      headers: headers(admin),
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('isolates the crawler and operator credentials', async () => {
+    const app = build({
+      API_EXPOSURE: 'internal',
+      HOST: '127.0.0.1',
+      ADMIN_API_KEY: admin,
+      CRAWLER_API_KEY: crawler,
+    });
+    expect(
+      (await app.request('/alerts/history', { headers: headers(crawler) }))
+        .status,
+    ).toBe(401);
+    expect(
+      (await app.request('/offers/stale', { headers: headers(admin) })).status,
+    ).toBe(401);
+    prisma.offer.findMany.mockResolvedValueOnce([]);
+    expect(
+      (await app.request('/offers/stale', { headers: headers(crawler) }))
+        .status,
+    ).toBe(200);
+  });
+});
 
 describe('API security (e2e)', () => {
   const { app } = createApp(
@@ -75,6 +137,25 @@ describe('API security (e2e)', () => {
     const res = await req('/ping');
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('pong');
+  });
+
+  it('rejects a body larger than the limit even without Content-Length', async () => {
+    const isolated = createApp(
+      validateEnvironment({}),
+      prisma as unknown as PrismaService,
+    ).app;
+    const response = await isolated.request('/alerts', {
+      method: 'POST',
+      headers: { Host: 'localhost', 'Content-Type': 'application/json' },
+      body: 'x'.repeat(MAX_BODY_BYTES + 1),
+    });
+    expect(response.status).toBe(413);
+  });
+
+  it('does not echo untrusted paths in a 404', async () => {
+    const response = await req('/unknown/synthetic-confidential-value');
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain('synthetic-confidential-value');
   });
 
   it('sends hardening headers', async () => {

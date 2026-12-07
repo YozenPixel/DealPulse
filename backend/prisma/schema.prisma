@@ -100,3 +100,12 @@ model NotificationLog {
   @@index([email])
   @@index([sentAt])
 }
+
+/// Hourly confirmation quotas. Keys contain no raw addresses.
+model AlertSignupQuota {
+  windowStart DateTime
+  bucket      String
+  count       Int
+
+  @@id([windowStart, bucket])
+}

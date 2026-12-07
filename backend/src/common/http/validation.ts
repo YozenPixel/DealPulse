@@ -26,16 +26,27 @@ export async function parseJsonBody<T>(
     throw new PayloadTooLargeError();
   }
 
-  let rawText: string;
+  const reader = c.req.raw.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
   try {
-    rawText = await c.req.text();
-  } catch {
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        throw new PayloadTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) throw error;
     throw new BadRequestError('Invalid request body');
+  } finally {
+    reader?.releaseLock();
   }
-
-  if (Buffer.byteLength(rawText, 'utf8') > MAX_BODY_BYTES) {
-    throw new PayloadTooLargeError();
-  }
+  const rawText = Buffer.concat(chunks, bytes).toString('utf8');
 
   let parsedJson: unknown;
   try {
@@ -55,11 +66,11 @@ export async function parseJsonBody<T>(
 
 export function parseQueryParams<T>(c: Context, schema: ZodType<T>): T {
   const all = c.req.queries();
-  const flat: Record<string, string> = {};
+  const flat = Object.create(null) as Record<string, string>;
 
   for (const [key, values] of Object.entries(all)) {
     if (values.length > 1) {
-      throw new BadRequestError(`Duplicate query parameter: ${key}`);
+      throw new BadRequestError('Duplicate query parameter');
     }
     if (values.length === 1) {
       flat[key] = values[0];

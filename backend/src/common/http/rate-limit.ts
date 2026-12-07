@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import { isIP } from 'node:net';
 import { TooManyRequestsError } from '../errors';
 
 interface RateLimitBucket {
@@ -8,7 +9,7 @@ interface RateLimitBucket {
 
 const MAX_BUCKETS = 10_000;
 
-function extractClientIp(c: Context, trustProxy: number): string {
+export function extractClientIp(c: Context, trustProxy: number): string {
   if (trustProxy > 0) {
     const forwarded = c.req.header('x-forwarded-for');
     if (forwarded) {
@@ -16,14 +17,25 @@ function extractClientIp(c: Context, trustProxy: number): string {
         .split(',')
         .map((part) => part.trim())
         .filter(Boolean);
-      const index = Math.max(0, ips.length - trustProxy);
-      if (ips[index]) return ips[index];
+      const ip = normalizeIp(ips[ips.length - trustProxy]);
+      if (ip) return ip;
     }
   }
   const incoming = (
     c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined
   )?.incoming;
-  return incoming?.socket?.remoteAddress ?? '127.0.0.1';
+  return normalizeIp(incoming?.socket?.remoteAddress) ?? 'unknown';
+}
+
+function normalizeIp(raw?: string): string | undefined {
+  if (!raw) return;
+  const address = raw.toLowerCase();
+  const mapped = address.startsWith('::ffff:') ? address.slice(7) : '';
+  if (isIP(mapped) === 4) return mapped;
+  if (isIP(address) === 4) return address;
+  if (isIP(address) === 6 && !address.includes('%')) {
+    return new URL(`http://[${address}]`).hostname;
+  }
 }
 
 export function rateLimit(options: {

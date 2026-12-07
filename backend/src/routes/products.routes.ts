@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { MAX_LIST_PRICE_POINTS, MAX_PRICE_POINTS } from '../common/constants';
 import { NotFoundError } from '../common/errors';
 import { requireApiKey } from '../common/guards/api-key.guard';
@@ -24,6 +25,7 @@ import { ProductsService } from '../products/products.service';
 export function createProductsRoutes(
   productsService: ProductsService,
   ingestionService: IngestionService,
+  crawlerAccess: MiddlewareHandler | null = requireApiKey,
 ) {
   const router = new Hono();
 
@@ -46,13 +48,15 @@ export function createProductsRoutes(
     return c.json(mapProductDetailToDto(product, MAX_PRICE_POINTS));
   });
 
-  router.post('/products/ingest', requireApiKey, async (c) => {
+  if (!crawlerAccess) return router;
+
+  router.post('/products/ingest', crawlerAccess, async (c) => {
     const items = await parseJsonBody(c, ingestBatchSchema);
     const result = await ingestionService.ingestBatch(items);
     return c.json(result, 201);
   });
 
-  router.post('/products/:id/prices', requireApiKey, async (c) => {
+  router.post('/products/:id/prices', crawlerAccess, async (c) => {
     const id = parsePositiveId(c.req.param('id'));
     const body = await parseJsonBody(c, recordPriceSchema);
     const result = await ingestionService.recordPrice(
@@ -64,13 +68,13 @@ export function createProductsRoutes(
     return c.json(result, 201);
   });
 
-  router.get('/offers/stale', requireApiKey, async (c) => {
+  router.get('/offers/stale', crawlerAccess, async (c) => {
     const { limit } = parseQueryParams(c, staleOffersQuerySchema);
     const offers = await productsService.findStaleOffers(limit);
     return c.json({ offers });
   });
 
-  router.post('/offers/:id/check-failed', requireApiKey, async (c) => {
+  router.post('/offers/:id/check-failed', crawlerAccess, async (c) => {
     const id = parsePositiveId(c.req.param('id'));
     const { error } = await parseJsonBody(c, offerCheckFailedSchema);
     return c.json(await productsService.recordOfferCheckFailure(id, error));

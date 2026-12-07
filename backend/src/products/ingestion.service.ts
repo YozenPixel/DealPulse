@@ -120,11 +120,8 @@ export class IngestionService {
         alertsTriggered: check.triggeredCount,
         alertsEvaluated: true,
       };
-    } catch (error) {
-      this.logger.error(
-        'Prices saved, but the alert evaluation failed',
-        error instanceof Error ? error.stack : String(error),
-      );
+    } catch {
+      this.logger.error('Prices saved, but the alert evaluation failed');
       return { alertsTriggered: 0, alertsEvaluated: false };
     }
   }

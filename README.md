@@ -118,10 +118,12 @@ cp backend/.env.example backend/.env           # macOS, Linux, Git Bash
 | `DATABASE_URL` | Oui | Connexion PostgreSQL. Option A : `postgresql://dealpulse:votre-mot-de-passe@localhost:5432/dealpulse?schema=public`. Option B : gardez la valeur de l'exemple en remplaçant `CHANGE_ME` par le mot de passe choisi. |
 | `PORT` | Non | Port de l'API (défaut `4000`). |
 | `CORS_ORIGIN` | Non | Origines autorisées, séparées par des virgules. |
-| `ALLOWED_HOSTS` | En production, conseillé | Noms d'hôte acceptés, sans port. Hors production : `localhost`, `127.0.0.1` et `[::1]`. |
+| `ALLOWED_HOSTS` | En production | Noms d'hôte acceptés, sans port. Hors production locale : `localhost`, `127.0.0.1` et `[::1]`. |
 | `ALERT_TOKEN_SECRET` | En production | Signe les liens de confirmation et de désabonnement (32 caractères minimum, même commande de génération que la clé admin). Sans valeur, les liens cessent de fonctionner au redémarrage. |
 | `FRONTEND_URL` | En production | Adresse du frontend placée dans ces liens (défaut `http://localhost:3000`). |
-| `ADMIN_API_KEY` | En production | Clé des routes d'administration, 16 caractères minimum. |
+| `API_EXPOSURE` | Non | `public` par défaut en production ; `internal` uniquement sur un réseau privé. |
+| `ADMIN_API_KEY` / `CRAWLER_API_KEY` | API interne de production | Clés distinctes, 32 caractères minimum ; ne jamais injecter dans l'API publique. |
+| `ALERT_SIGNUPS_ENABLED` | Non | Inscriptions fermées par défaut en production. N'activer qu'après validation des quotas et du parcours email. |
 | `NODE_ENV` | Non | `development` (défaut), `production` ou `test`. |
 | `HOST` | Non | Adresse d'écoute. Défaut : `127.0.0.1` (cette machine seulement), `0.0.0.0` en production. |
 | `TRUST_PROXY` | Derrière un proxy | Nombre de proxys inverses devant l'API, pour limiter les requêtes par client réel. Ne pas définir sans proxy. |
@@ -134,15 +136,11 @@ Les caractères spéciaux d'un mot de passe doivent être encodés dans l'URL (`
 VITE_API_URL=http://localhost:4000
 ```
 
-### La clé `ADMIN_API_KEY`
+### Accès à l'API publique et à l'API interne
 
-C'est un mot de passe partagé entre l'API et les programmes d'administration (crawler, scripts). Il protège `POST /products/ingest`, `POST /products/:id/prices`, `GET /alerts`, `POST /alerts/check` et `GET /alerts/history`, c'est-à-dire l'injection de prix et la lecture des emails abonnés. La consultation des produits et la création d'une alerte restent publiques.
+En production, l'API publique ne monte ni les routes d'ingestion ni les routes d'administration et n'accepte pas leurs clés dans sa configuration. Les liens de confirmation et de désabonnement restent utilisables quand les inscriptions sont fermées.
 
-| Situation | Effet sur les routes protégées |
-|---|---|
-| Clé définie | En-tête `x-api-key` obligatoire |
-| Clé absente, développement | Refusées (401), sauf `ALLOW_OPEN_ADMIN=true` |
-| Clé absente, `NODE_ENV=production` | Démarrage refusé |
+Déployez `API_EXPOSURE=internal` sur une adresse d'écoute explicitement privée et sans route depuis le proxy public. `CRAWLER_API_KEY` autorise la collecte, pas la lecture des alertes. `ADMIN_API_KEY` autorise les opérations sur les alertes. En développement local sans profil explicite, la clé historique reste prise en charge.
 
 Générez une clé aléatoire (43 caractères) :
 
@@ -150,7 +148,7 @@ Générez une clé aléatoire (43 caractères) :
 node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 ```
 
-Ajoutez-la dans `backend/.env` (`ADMIN_API_KEY=la-clé-générée`) et redémarrez l'API. Une ligne `ADMIN_API_KEY=` vide bloque le démarrage : commentez-la ou renseignez-la. Ne placez jamais cette clé dans le frontend ni dans git.
+Générez une valeur différente pour chaque usage et injectez-la via le gestionnaire de secrets du déploiement. Ne placez jamais les clés dans le frontend, Git ou les logs. Pour le développement local, omettez les variables inutilisées plutôt que de les définir à vide.
 
 Exemple d'appel :
 
@@ -158,7 +156,7 @@ Exemple d'appel :
 curl -H "x-api-key: VOTRE_CLE" http://localhost:4000/alerts
 ```
 
-Pour le crawler, définissez la même variable `ADMIN_API_KEY` dans son environnement.
+Donnez au crawler seulement `CRAWLER_API_KEY` et l'URL interne. N'activez `TRUST_PROXY` que si le proxy est le seul chemin vers l'API et remplace les en-têtes transférés entrants. Le limiteur par processus ne remplace pas des quotas partagés.
 
 ### 4. Créer les tables et les données d'exemple
 
@@ -208,7 +206,7 @@ npm run start:frontend    # Application sur http://localhost:3000
 
 Vérification : `http://localhost:4000/ping` répond `pong` (l'API tourne), `http://localhost:4000/products` renvoie la liste des produits, et le tableau de bord (`http://localhost:3000/dashboard`) s'affiche sans bandeau « Showing demo data ».
 
-Le crawler se lance manuellement avec `npm run sync --workspace=crawler-service`. Renseignez `API_URL` et `ADMIN_API_KEY` dans l'environnement du processus. L'adaptateur AliExpress nécessite aussi `ALIEXPRESS_APP_KEY` et `ALIEXPRESS_APP_SECRET` ; ni l'accès partenaire réel ni la planification ne sont validés. N'utilisez pas la collecte pour alimenter des alertes publiques avant la recette marchande.
+Le crawler se lance manuellement avec `npm run sync --workspace=crawler-service`. Renseignez `API_URL` et `CRAWLER_API_KEY` dans l'environnement du processus (`ADMIN_API_KEY` reste pris en charge pour le développement local). L'adaptateur AliExpress nécessite aussi `ALIEXPRESS_APP_KEY` et `ALIEXPRESS_APP_SECRET` ; ni l'accès partenaire réel ni la planification ne sont validés. N'utilisez pas la collecte pour alimenter des alertes publiques avant la recette marchande.
 
 ### Production
 

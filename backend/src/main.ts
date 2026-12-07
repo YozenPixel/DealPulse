@@ -24,6 +24,12 @@ async function bootstrap() {
     fetch: ctx.app.fetch,
     port: env.PORT,
     hostname,
+    serverOptions: {
+      headersTimeout: 10_000,
+      requestTimeout: 30_000,
+      connectionsCheckingInterval: 1_000,
+      maxHeaderSize: 16 * 1024,
+    },
   });
 
   console.log(`DealPulse API listening on http://${hostname}:${env.PORT}`);
@@ -39,4 +45,9 @@ async function bootstrap() {
   process.once('SIGTERM', () => void shutdown());
 }
 
-void bootstrap();
+void bootstrap().catch(() => {
+  console.error(
+    'DealPulse could not start; check the database and server configuration.',
+  );
+  process.exit(1);
+});

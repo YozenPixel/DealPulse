@@ -80,6 +80,45 @@ describe('API on a real PostgreSQL', () => {
   const daysAgo = (days: number) =>
     new Date(Date.now() - days * 86_400_000).toISOString();
 
+  it('shares the signup quota between app instances and rolls back rejected reservations', async () => {
+    const env = validateEnvironment({
+      ALERT_SIGNUP_QUOTA_SECRET: 'q'.repeat(32),
+    });
+    const first = createApp(env, ctx.prisma);
+    const second = createApp(env, ctx.prisma);
+    const emails = Array.from(
+      { length: 12 },
+      (_, i) => `quota-${i}@example.com`,
+    );
+    const results = await Promise.all(
+      emails.map((email, i) =>
+        (i % 2 ? first : second).subscriptions.create(
+          { email, productId: 'general' },
+          '192.0.2.1',
+        ),
+      ),
+    );
+    expect(results.every((result) => result.ok)).toBe(true);
+    expect(
+      await ctx.prisma.outboxEmail.count({
+        where: { kind: 'CONFIRMATION', alert: { email: { in: emails } } },
+      }),
+    ).toBe(10);
+    expect(
+      await ctx.prisma.priceAlert.count({ where: { email: { in: emails } } }),
+    ).toBe(10);
+    expect(
+      await ctx.prisma.alertSignupQuota.findFirst({
+        where: { bucket: 'global' },
+        select: { count: true },
+      }),
+    ).toEqual({ count: 10 });
+    await ctx.prisma.priceAlert.deleteMany({
+      where: { email: { in: emails } },
+    });
+    await ctx.prisma.alertSignupQuota.deleteMany();
+  });
+
   it('ingests prices and serves the product', async () => {
     const res = await adminPost('/products/ingest', [
       { sku: 'laptops-A', name: 'Laptop A', price: 120, date: daysAgo(3) },

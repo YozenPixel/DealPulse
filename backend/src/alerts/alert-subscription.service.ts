@@ -2,7 +2,6 @@ import type { AlertResponse } from '@dealpulse/contracts';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateAlertInput } from './alerts.schemas';
 import { OutboxService } from './outbox.service';
-import { maskEmail } from '../common/utils/sanitize';
 import { BadRequestError, NotFoundError } from '../common/errors';
 import { createLogger } from '../common/logger';
 import {
@@ -12,6 +11,7 @@ import {
 } from '../common/constants';
 import { emailKey } from '../common/utils/email-key';
 import { AlertTokenService } from './alert-token.service';
+import { AlertSignupQuota, SignupQuotaExceeded } from './alert-signup-quota';
 
 const GENERAL_ALERT_NAME = 'DealPulse watchlist';
 
@@ -23,6 +23,7 @@ export class AlertSubscriptionService {
     private readonly prisma: PrismaService,
     private readonly outbox: OutboxService,
     private readonly tokens: AlertTokenService,
+    private readonly quota?: AlertSignupQuota,
   ) {}
 
   /**
@@ -30,7 +31,10 @@ export class AlertSubscriptionService {
    * confirms it. The answer is always the same, so it reveals nothing about an
    * e-mail address.
    */
-  async create(createAlertDto: CreateAlertInput): Promise<AlertResponse> {
+  async create(
+    createAlertDto: CreateAlertInput,
+    clientIp = 'unknown',
+  ): Promise<AlertResponse> {
     const { email } = createAlertDto;
     const productId =
       createAlertDto.productId === 'general'
@@ -57,25 +61,35 @@ export class AlertSubscriptionService {
       productName = product.name;
     }
 
-    await this.registerPending({
-      email,
-      emailKey: emailKey(email),
-      productId,
-      productName,
-      targetPrice,
-    });
+    try {
+      await this.registerPending(
+        {
+          email,
+          emailKey: emailKey(email),
+          productId,
+          productName,
+          targetPrice,
+        },
+        clientIp,
+      );
+    } catch (error) {
+      if (!(error instanceof SignupQuotaExceeded)) throw error;
+    }
 
     return response;
   }
 
   /** Stores the pending alert and queues its confirmation, when one is due. */
-  private registerPending(data: {
-    email: string;
-    emailKey: string;
-    productId: number | null;
-    productName: string;
-    targetPrice: number | null;
-  }) {
+  private registerPending(
+    data: {
+      email: string;
+      emailKey: string;
+      productId: number | null;
+      productName: string;
+      targetPrice: number | null;
+    },
+    clientIp: string,
+  ) {
     const { emailKey: key, productId, targetPrice } = data;
 
     // The advisory lock serialises requests for one mailbox, so concurrent
@@ -115,10 +129,11 @@ export class AlertSubscriptionService {
         recent >= MAX_CONFIRMATIONS_PER_HOUR ||
         confirmed >= MAX_ACTIVE_ALERTS_PER_EMAIL
       ) {
-        this.logger.warn(`Alert limit reached for ${maskEmail(data.email)}`);
+        this.logger.warn('Alert limit reached');
         return;
       }
 
+      await this.quota?.reserve(tx, key, clientIp);
       // An old unanswered request gets a fresh link
       const alert = existing
         ? await tx.priceAlert.update({

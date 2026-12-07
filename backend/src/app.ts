@@ -1,9 +1,11 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { routePath } from 'hono/route';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { AlertEvaluationService } from './alerts/alert-evaluation.service';
 import { AlertHistoryService } from './alerts/alert-history.service';
 import { AlertSubscriptionService } from './alerts/alert-subscription.service';
+import { AlertSignupQuota } from './alerts/alert-signup-quota';
 import { AlertTokenService } from './alerts/alert-token.service';
 import { MailerService } from './alerts/mailer.service';
 import { OutboxService } from './alerts/outbox.service';
@@ -18,6 +20,7 @@ import {
   UnsupportedMediaTypeError,
 } from './common/errors';
 import { rateLimit } from './common/http/rate-limit';
+import { requireConfiguredKey } from './common/guards/api-key.guard';
 import { createLogger } from './common/logger';
 import { redactEmails } from './common/utils/sanitize';
 import { PrismaService } from './prisma/prisma.service';
@@ -84,7 +87,22 @@ export function createApp(
   const products = new ProductsService(prisma);
   const evaluation = new AlertEvaluationService(prisma, outbox);
   const ingestion = new IngestionService(prisma, evaluation, products);
-  const subscriptions = new AlertSubscriptionService(prisma, outbox, tokens);
+  const signupQuota = env.ALERT_SIGNUP_QUOTA_SECRET
+    ? new AlertSignupQuota(env.ALERT_SIGNUP_QUOTA_SECRET)
+    : undefined;
+  if (
+    env.NODE_ENV === Environment.Production &&
+    env.ALERT_SIGNUPS_ENABLED === 'true' &&
+    !signupQuota
+  ) {
+    throw new Error('Shared alert signup quotas are not configured');
+  }
+  const subscriptions = new AlertSubscriptionService(
+    prisma,
+    outbox,
+    tokens,
+    signupQuota,
+  );
   const history = new AlertHistoryService(prisma);
 
   const app = new Hono();
@@ -95,6 +113,26 @@ export function createApp(
     ? env.CORS_ORIGIN.split(',').map((o) => o.trim())
     : DEV_ORIGINS;
   const trustProxy = env.TRUST_PROXY ?? 0;
+  const production = env.NODE_ENV === Environment.Production;
+  const exposure = env.API_EXPOSURE ?? (production ? 'public' : undefined);
+  const crawlerAccess =
+    exposure === 'public'
+      ? null
+      : exposure === 'internal'
+        ? requireConfiguredKey(env.CRAWLER_API_KEY)
+        : undefined;
+  const adminAccess =
+    exposure === 'public'
+      ? null
+      : exposure === 'internal'
+        ? requireConfiguredKey(env.ADMIN_API_KEY)
+        : undefined;
+
+  // No shared or browser cache for API responses, including errors and preflights.
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('Cache-Control', 'no-store');
+  });
 
   // Blocks DNS rebinding: a foreign domain resolving to this server
   if (hosts) {
@@ -129,20 +167,17 @@ export function createApp(
     }),
   );
 
-  // Request logging (redacts e-mails)
+  // Never log raw URLs, query strings or headers.
   app.use('*', async (c, next) => {
     const start = Date.now();
     await next();
     const duration = Date.now() - start;
-    const safeUrl = redactEmails(c.req.path);
     if (duration > 500) {
       httpLogger.warn(
-        `[SLOW QUERY] ${c.req.method} ${safeUrl} ${c.res.status} +${duration}ms`,
+        `[SLOW QUERY] ${c.req.method} ${c.res.status} +${duration}ms`,
       );
     } else {
-      httpLogger.log(
-        `${c.req.method} ${safeUrl} ${c.res.status} +${duration}ms`,
-      );
+      httpLogger.log(`${c.req.method} ${c.res.status} +${duration}ms`);
     }
   });
 
@@ -166,10 +201,19 @@ export function createApp(
 
   /** Health check: proves the server answers. It does not query the database. */
   app.get('/ping', (c) => c.text('pong'));
-  app.route('/', createProductsRoutes(products, ingestion));
+  app.route('/', createProductsRoutes(products, ingestion, crawlerAccess));
   app.route(
     '/alerts',
-    createAlertsRoutes(subscriptions, evaluation, history, trustProxy),
+    createAlertsRoutes(
+      subscriptions,
+      evaluation,
+      history,
+      trustProxy,
+      adminAccess,
+      exposure !== 'internal' &&
+        (env.ALERT_SIGNUPS_ENABLED === 'true' ||
+          (!production && env.ALERT_SIGNUPS_ENABLED !== 'false')),
+    ),
   );
 
   app.notFound((c) => {
@@ -177,7 +221,7 @@ export function createApp(
       {
         statusCode: 404,
         timestamp: new Date().toISOString(),
-        path: redactEmails(c.req.path),
+        path: '*',
         method: c.req.method,
         message: 'Not Found',
         error: 'Not Found',
@@ -187,16 +231,14 @@ export function createApp(
   });
 
   app.onError((err, c) => {
-    const safePath = redactEmails(c.req.path);
+    const safePath = routePath(c) ?? '*';
 
     if (err instanceof AppError) {
       const message =
         typeof err.details === 'string'
           ? redactEmails(err.details)
           : err.details;
-      errorLogger.warn(
-        `[${c.req.method}] ${safePath} - Status ${err.status} - Message: ${JSON.stringify(message)}`,
-      );
+      errorLogger.warn(`[${c.req.method}] ${safePath} - Status ${err.status}`);
       return c.json(
         {
           statusCode: err.status,
@@ -210,11 +252,7 @@ export function createApp(
       );
     }
 
-    const detail = err instanceof Error ? err.message : String(err);
-    errorLogger.error(
-      `[${c.req.method}] ${safePath} - Status 500 - Error: ${redactEmails(detail)}`,
-      err instanceof Error ? redactEmails(err.stack ?? '') : undefined,
-    );
+    errorLogger.error(`[${c.req.method}] ${safePath} - Status 500`);
     return c.json(
       {
         statusCode: 500,

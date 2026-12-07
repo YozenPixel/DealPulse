@@ -52,8 +52,8 @@ export class OutboxService {
     this.timer = setInterval(() => {
       // A long run is not followed by a backlog of waiting ones
       if (this.busy) return;
-      this.deliverDue().catch((error: unknown) =>
-        this.logger.error(`E-mail delivery interrupted: ${String(error)}`),
+      this.deliverDue().catch(() =>
+        this.logger.error('E-mail delivery interrupted'),
       );
     }, OUTBOX_INTERVAL_MS);
     this.timer.unref();

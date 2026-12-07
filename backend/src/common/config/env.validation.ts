@@ -16,6 +16,10 @@ const envSchema = z.object({
     ),
   CORS_ORIGIN: z.string().optional(),
   ADMIN_API_KEY: z.string().min(16).optional(),
+  CRAWLER_API_KEY: z.string().min(32).optional(),
+  API_EXPOSURE: z.enum(['public', 'internal']).optional(),
+  ALERT_SIGNUPS_ENABLED: z.enum(['true', 'false']).optional(),
+  ALERT_SIGNUP_QUOTA_SECRET: z.string().min(32).optional(),
   /** Local development only: opens admin routes when no key is set. */
   ALLOW_OPEN_ADMIN: z.enum(['true', 'false']).optional(),
   /** Host names the API answers to (comma separated, without port). */
@@ -39,14 +43,47 @@ export type EnvironmentVariables = z.infer<typeof envSchema>;
 function productionErrors(env: EnvironmentVariables): string[] {
   if (env.NODE_ENV !== Environment.Production) return [];
   const errors: string[] = [];
+  if (
+    env.ALERT_SIGNUPS_ENABLED === 'true' &&
+    (!env.ALERT_SIGNUP_QUOTA_SECRET ||
+      env.ALERT_SIGNUP_QUOTA_SECRET === env.ALERT_TOKEN_SECRET)
+  ) {
+    errors.push(
+      '  - ALERT_SIGNUP_QUOTA_SECRET: use a separate shared secret for signup quotas',
+    );
+  }
   if (env.ALLOW_OPEN_ADMIN === 'true') {
     errors.push('  - ALLOW_OPEN_ADMIN: forbidden in production');
   }
   for (const name of ['ALERT_TOKEN_SECRET', 'FRONTEND_URL'] as const) {
     if (!env[name]) errors.push(`  - ${name}: required in production`);
   }
-  if (!env.ADMIN_API_KEY) {
-    errors.push('  - ADMIN_API_KEY: required in production');
+  if (env.API_EXPOSURE === 'internal') {
+    if (!env.ADMIN_API_KEY || env.ADMIN_API_KEY.length < 32) {
+      errors.push('  - ADMIN_API_KEY: at least 32 characters for internal API');
+    }
+    if (!env.CRAWLER_API_KEY || env.CRAWLER_API_KEY === env.ADMIN_API_KEY) {
+      errors.push(
+        '  - CRAWLER_API_KEY: a separate key is required for internal API',
+      );
+    }
+    if (!env.HOST || ['0.0.0.0', '::', '[::]'].includes(env.HOST)) {
+      errors.push(
+        '  - HOST: explicitly bind the internal API to a non-wildcard address',
+      );
+    }
+  } else if (env.ADMIN_API_KEY || env.CRAWLER_API_KEY) {
+    errors.push(
+      '  - API_EXPOSURE: do not inject administrative or crawler keys into the public API',
+    );
+  }
+  if (
+    !env.ALLOWED_HOSTS ||
+    !env.ALLOWED_HOSTS.split(',').every((host) =>
+      /^[a-z0-9.-]+$/i.test(host.trim()),
+    )
+  ) {
+    errors.push('  - ALLOWED_HOSTS: list allowed DNS names or IPv4 addresses');
   }
   if (env.MAIL_TRANSPORT !== 'resend') {
     errors.push('  - MAIL_TRANSPORT: resend is required in production');
