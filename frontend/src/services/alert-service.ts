@@ -1,66 +1,43 @@
-import type { Product } from '@/lib/mock-data';
+import type {
+  AlertResponse,
+  CreateAlertPayload,
+  Product,
+} from '@dealpulse/contracts';
 import { API_BASE_URL } from '@/lib/api-config';
 
-export interface CreateAlertPayload {
-  email: string;
-  productId: string;
-  productName: string;
-  targetPrice?: number;
-}
-
-export interface CreateAlertResponse {
-  ok: boolean;
-  message: string;
-  alert?: {
-    id: number;
-    email: string;
-    productId: string;
-    productName: string;
-    targetPrice?: number;
-    createdAt: string;
-  };
-}
-
-const ALERTS_STORAGE_KEY = 'dealpulse-alerts';
-
+/** Rejects when the server did not record the alert. */
 export async function createPriceAlert(
   payload: CreateAlertPayload,
-): Promise<CreateAlertResponse> {
-  try {
-    const response = await fetch(`${API_BASE_URL}/alerts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+): Promise<AlertResponse> {
+  const response = await fetch(`${API_BASE_URL}/alerts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 
-    if (response.ok) {
-      const result = (await response.json()) as CreateAlertResponse;
-      persistAlertLocally(payload);
-      return result;
-    }
-
+  if (!response.ok) {
     throw new Error(`Alert request failed (${response.status})`);
-  } catch (error) {
-    persistAlertLocally(payload);
-    return {
-      ok: true,
-      message:
-        error instanceof Error && error.message.includes('fetch')
-          ? 'Price alert saved locally. Connect the backend to sync alerts across devices.'
-          : 'Price alert saved locally while the server is unavailable.',
-    };
   }
+
+  return (await response.json()) as AlertResponse;
 }
 
-function persistAlertLocally(payload: CreateAlertPayload) {
-  if (typeof window === 'undefined') return;
+/** Confirms an alert or unsubscribes, using the token received by e-mail. */
+export async function sendAlertAction(
+  action: 'confirm' | 'unsubscribe',
+  token: string,
+): Promise<AlertResponse> {
+  const response = await fetch(`${API_BASE_URL}/alerts/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
 
-  const existing = JSON.parse(
-    localStorage.getItem(ALERTS_STORAGE_KEY) ?? '[]',
-  ) as CreateAlertPayload[];
+  if (!response.ok) {
+    throw new Error(`Request failed (${response.status})`);
+  }
 
-  existing.push(payload);
-  localStorage.setItem(ALERTS_STORAGE_KEY, JSON.stringify(existing));
+  return (await response.json()) as AlertResponse;
 }
 
 export type AlertProduct = Pick<Product, 'id' | 'name' | 'price'>;

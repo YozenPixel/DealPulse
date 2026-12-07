@@ -2,19 +2,43 @@
   "name": "dealpulse-monorepo",
   "private": true,
   "workspaces": [
+    "shared",
     "frontend",
     "backend",
-    "crawler-service",
-    "analytics-service",
-    "notification-service"
+    "crawler-service"
   ],
   "scripts": {
-    "install:all": "npm install && cd frontend && npm install && cd ../backend && npm install && cd ../crawler-service && npm install && cd ../analytics-service && npm install && cd ../notification-service && npm install",
-    "build:all": "npm run build --workspaces",
-    "start:backend": "cd backend && npm run start:dev",
-    "start:frontend": "cd frontend && npm run dev",
-    "db:up": "docker compose -f infrastructure/docker-compose.yml up -d db",
+    "install:all": "npm install",
+    "build:all": "npm run build --workspace=backend && npm run build --workspace=frontend",
+    "test": "npm run test:backend && npm run test:frontend && npm run test:crawler",
+    "test:backend": "npm run test --workspace=backend",
+    "test:frontend": "npm run test --workspace=frontend",
+    "lint:all": "npm run lint --workspaces --if-present",
+    "start:backend": "npm run start:dev --workspace=backend",
+    "start:frontend": "npm run dev --workspace=frontend",
+    "db:up": "docker compose -f infrastructure/docker-compose.yml up -d --wait db",
     "db:down": "docker compose -f infrastructure/docker-compose.yml down",
-    "db:setup": "npm run db:up && cd backend && npm run db:push && npm run db:seed"
+    "db:setup": "npm run db:generate && npm run db:deploy && npm run db:seed",
+    "test:e2e": "npm run test:e2e --workspace=backend",
+    "db:check": "npm run db:check --workspace=backend",
+    "db:deploy": "npm run db:deploy --workspace=backend",
+    "db:seed": "npm run db:seed --workspace=backend",
+    "db:generate": "npm run db:generate --workspace=backend",
+    "test:crawler": "npm run test --workspace=crawler-service",
+    "test:db": "npm run test:db --workspace=backend",
+    "lint:check": "npm run lint:check --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "overrides": {
+    "effect": "^3.22.5",
+    "cross-spawn@>=7.0.0 <7.1.1": "7.1.1",
+    "glob@>=9.0.0 <14.0.2": "^14.0.6",
+    "minimatch@>=7.0.0 <11.0.10": "^11.0.10"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
   }
 }

@@ -6,39 +6,106 @@ datasource db {
   provider = "postgresql"
 }
 
-model User {
-  id    Int     @id @default(autoincrement())
-  email String  @unique
-  name  String?
+model Product {
+  id       Int     @id @default(autoincrement())
+  name     String
+  sku      String  @unique
+  category String  @default("General")
+  imageUrl String?
+  offers   Offer[]
+
+  @@index([name])
 }
 
-model Product {
-  id    Int     @id @default(autoincrement())
-  name  String
-  sku   String  @unique
-  prices PriceHistory[]
+/// Where one merchant sells a product
+model Offer {
+  id             Int            @id @default(autoincrement())
+  productId      Int
+  product        Product        @relation(fields: [productId], references: [id])
+  merchant       String         @default("default")
+  /// Page the price is read from
+  url            String?
+  /// CSS selector of the price on that page, when the default ones miss it
+  priceSelector  String?
+  currency       String         @default("EUR")
+  inStock        Boolean        @default(true)
+  lastCheckedAt  DateTime?
+  lastCheckError String?
+  prices         PriceHistory[]
+
+  @@unique([productId, merchant])
+  @@index([lastCheckedAt])
 }
 
 model PriceHistory {
-  id        Int      @id @default(autoincrement())
-  price     Decimal
-  date      DateTime @default(now())
-  productId Int
-  product   Product  @relation(fields: [productId], references: [id])
+  id      Int      @id @default(autoincrement())
+  price   Decimal
+  date    DateTime @default(now())
+  offerId Int
+  offer   Offer    @relation(fields: [offerId], references: [id])
 
-  @@index([productId])
-  @@index([date])
+  /// One reading per offer and instant, so a replayed ingestion adds nothing
+  @@unique([offerId, date])
 }
 
 model PriceAlert {
-  id          Int      @id @default(autoincrement())
-  email       String
-  productId   Int?
-  productName String
-  targetPrice Decimal?
-  createdAt   DateTime @default(now())
+  id             Int               @id @default(autoincrement())
+  email          String
+  productId      Int?
+  productName    String
+  targetPrice    Decimal?
+  createdAt      DateTime          @default(now())
+  lastNotifiedAt DateTime?
+  notifications  NotificationLog[]
+  /// Canonical address, used for per-mailbox quotas
+  emailKey       String            @default("")
+  /// Set when the owner of the address clicked the confirmation link
+  confirmedAt    DateTime?
+  outbox         OutboxEmail[]
 
   @@index([email])
+  @@index([emailKey])
   @@index([productId])
   @@index([createdAt])
+}
+
+/// An e-mail waiting to be sent; the row disappears once it is dealt with
+model OutboxEmail {
+  id            Int        @id @default(autoincrement())
+  /// "CONFIRMATION" or "PRICE_ALERT"
+  kind          String
+  alertId       Int
+  /// Unsubscribing deletes the alert, and its pending e-mails with it
+  alert         PriceAlert @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  /// Content only: signed links are created at send time
+  payload       Json
+  attempts      Int        @default(0)
+  nextAttemptAt DateTime   @default(now())
+  createdAt     DateTime   @default(now())
+
+  @@index([nextAttemptAt])
+  @@index([alertId])
+}
+
+model NotificationLog {
+  id        Int         @id @default(autoincrement())
+  alertId   Int?
+  alert     PriceAlert? @relation(fields: [alertId], references: [id], onDelete: SetNull)
+  email     String
+  subject   String
+  message   String
+  status    String      @default("SENT")
+  sentAt    DateTime    @default(now())
+
+  @@index([email])
+  @@index([sentAt])
+}
+
+/// Hourly confirmation quotas. Keys contain no raw addresses.
+model AlertSignupQuota {
+  windowStart DateTime
+  bucket      String
+  count       Int
+
+  @@id([windowStart, bucket])
 }

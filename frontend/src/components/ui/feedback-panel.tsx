@@ -28,31 +28,32 @@ export function FeedbackPanel({
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center rounded-xl p-8 text-center',
+        'flex flex-col items-center justify-center rounded-2xl p-10 text-center',
         isError
-          ? 'border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/30'
-          : 'border border-dashed border-zinc-300 dark:border-zinc-700',
+          ? 'border border-red-200 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30'
+          : 'border border-dashed border-[var(--border-subtle)] bg-surface-default',
         className,
       )}
       role={isError ? 'alert' : 'status'}
     >
       {Icon && (
-        <Icon
+        <div
           className={cn(
-            'mb-3 h-8 w-8',
+            'mb-4 flex h-12 w-12 items-center justify-center rounded-2xl',
             isError
-              ? 'text-red-400 dark:text-red-500'
-              : 'text-zinc-300 dark:text-zinc-600',
+              ? 'bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400'
+              : 'bg-surface-muted text-zinc-400 dark:text-zinc-500',
           )}
-          aria-hidden="true"
-        />
+        >
+          <Icon className="h-6 w-6" aria-hidden="true" />
+        </div>
       )}
       <p
         className={cn(
-          'text-sm font-medium',
+          'text-base font-semibold',
           isError
-            ? 'text-red-700 dark:text-red-400'
-            : 'text-zinc-600 dark:text-zinc-400',
+            ? 'text-red-800 dark:text-red-300'
+            : 'text-foreground',
         )}
       >
         {title}
@@ -60,10 +61,10 @@ export function FeedbackPanel({
       {description && (
         <p
           className={cn(
-            'mt-1 text-xs',
+            'mt-1.5 max-w-md text-sm',
             isError
-              ? 'text-red-500 dark:text-red-500'
-              : 'text-zinc-400 dark:text-zinc-500',
+              ? 'text-red-600 dark:text-red-400'
+              : 'text-zinc-500 dark:text-zinc-400',
           )}
         >
           {description}
@@ -75,7 +76,7 @@ export function FeedbackPanel({
           variant={isError ? 'destructive' : 'outline'}
           size="sm"
           onClick={onAction}
-          className="mt-4"
+          className="mt-5"
         >
           {actionLabel}
         </Button>

@@ -1,5 +1,7 @@
 import { Component, type ReactNode } from 'react';
 import { FeedbackPanel } from '@/components/ui/feedback-panel';
+import { messages } from '@/lib/i18n';
+import { useUIStore } from '@/stores/ui-store';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -31,12 +33,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         return this.props.fallback;
       }
 
+      const lang = useUIStore.getState().lang;
+      const copy = messages[lang].errorBoundary;
+
       return (
         <FeedbackPanel
           variant="error"
-          title="Something went wrong"
-          description={this.state.error?.message || 'An unexpected error occurred.'}
-          actionLabel="Try again"
+          title={copy.title}
+          description={this.state.error?.message || copy.fallbackDescription}
+          actionLabel={copy.retry}
           onAction={this.handleRetry}
         />
       );

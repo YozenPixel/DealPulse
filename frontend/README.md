@@ -1,45 +1,45 @@
 # DealPulse Frontend
 
-Premium AI Price Monitoring &amp; Analytics dashboard built with **Vite**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
+Tableau de bord de surveillance des prix et d'alertes, construit avec **Vite**, **React 19**, **TypeScript** et **Tailwind CSS v4**.
 
-## Tech Stack
+## Stack Technique
 
-| Tool | Purpose |
-|------|---------|
-| [Vite](https://vitejs.dev) | Development server &amp; build tool |
-| [React 19](https://react.dev) | UI framework |
-| [TypeScript](https://www.typescriptlang.org) | Type safety |
-| [Tailwind CSS v4](https://tailwindcss.com) | Utility-first styling |
-| [TanStack Query](https://tanstack.com/query) | Server state &amp; data fetching |
-| [Zustand](https://github.com/pmndrs/zustand) | Client state management |
-| [Lucide React](https://lucide.dev) | Icons |
-| [Radix Slot](https://www.radix-ui.com/primitives) | Polymorphic component primitive |
-| [class-variance-authority](https://cva.style) | Component variant logic |
+| Outil | Objectif |
+|-------|----------|
+| [Vite](https://vitejs.dev) | Serveur de développement et outil de build |
+| [React 19](https://react.dev) | Framework UI |
+| [TypeScript](https://www.typescriptlang.org) | Sécurité des types |
+| [Tailwind CSS v4](https://tailwindcss.com) | Styles utilitaires |
+| [TanStack Query](https://tanstack.com/query) | État serveur et récupération de données |
+| [Zustand](https://github.com/pmndrs/zustand) | Gestion d'état côté client |
+| [Lucide React](https://lucide.dev) | Icônes |
+| [Radix Slot](https://www.radix-ui.com/primitives) | Primitives de composants polymorphes |
+| [class-variance-authority](https://cva.style) | Logique de variantes de composants |
 
-## Getting Started
+## Pour Commencer
 
-### Prerequisites
+### Prérequis
 
-- Node.js 20+
-- npm (or your preferred package manager)
+- Node.js 20.19+ ou 22.12+
+- npm (ou votre gestionnaire de paquets préféré)
 
-### Install
+### Installation
 
 ```bash
 npm install
 ```
 
-### Development
+### Développement
 
-Start the Vite dev server (defaults to port 3000):
+Démarrez le serveur de développement Vite (port 3000 par défaut) :
 
 ```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Ouvrez [http://localhost:3000](http://localhost:3000) dans votre navigateur.
 
-The app hot-reloads as you edit files under `src/`.
+L'application se recharge à chaud lorsque vous modifiez des fichiers sous `src/`.
 
 ### Build
 
@@ -47,11 +47,11 @@ The app hot-reloads as you edit files under `src/`.
 npm run build
 ```
 
-Runs TypeScript type-checking followed by a production Vite build. Output goes to `dist/`.
+Exécute la vérification des types TypeScript suivie d'un build de production Vite. Les fichiers de sortie sont placés dans `dist/`.
 
-### Preview
+### Prévisualisation
 
-Preview the production build locally:
+Prévisualisez le build de production localement :
 
 ```bash
 npm run preview
@@ -63,25 +63,27 @@ npm run preview
 npm run lint
 ```
 
-Runs ESLint with the TypeScript + React plugins configuration.
+Exécute ESLint avec la configuration TypeScript et les plugins React.
 
-## Project Structure
+## Structure du Projet
 
 ```
 frontend/
-├── index.html            # Entry point HTML (SEO meta, fonts, theme script)
-├── vite.config.ts        # Vite configuration + path aliases
-├── tsconfig.json         # TypeScript configuration
-├── eslint.config.mjs     # ESLint flat config (React + TypeScript)
+├── index.html            # Point d'entrée HTML (meta SEO, polices, script de thème)
+├── vite.config.ts        # Configuration Vite + alias de chemins
+├── tsconfig.json         # Configuration TypeScript
+├── eslint.config.mjs     # Configuration ESLint flat (React + TypeScript)
 ├── postcss.config.mjs    # PostCSS (Tailwind v4 via @tailwindcss/postcss)
 ├── package.json
 └── src/
-    ├── main.tsx          # React entry point
-    ├── App.tsx           # Root component (providers, layout)
-    ├── globals.css       # Tailwind imports + CSS custom properties
-    ├── vite-env.d.ts     # Vite client type declarations
+    ├── main.tsx          # Point d'entrée React
+    ├── App.tsx           # Composant racine (providers, layout)
+    ├── globals.css       # Imports Tailwind + propriétés CSS personnalisées
+    ├── vite-env.d.ts     # Déclarations de types du client Vite
     ├── pages/
-    │   └── Home.tsx      # Home page
+    │   ├── Home.tsx      # Page d'accueil
+    │   ├── Dashboard.tsx # Liste des produits suivis
+    │   └── NotFound.tsx  # Page 404
     ├── components/
     │   ├── dashboard/    # ProductDashboard, SparklineChart
     │   ├── ui/           # Badge, Button, Card, FeedbackPanel, Input
@@ -93,41 +95,41 @@ frontend/
     │   ├── error-boundary.tsx
     │   ├── skip-link.tsx
     │   └── theme-watcher.tsx
-    ├── lib/              # Utilities, constants, formatting, mock data
-    ├── providers/        # TanStack Query provider
-    ├── services/         # API clients (alerts, products)
-    └── stores/           # Zustand UI store (theme, mobile menu)
+    ├── lib/              # Utilitaires, constantes, formatage, données mock
+    ├── providers/        # Provider TanStack Query
+    ├── services/         # Clients API (alertes, produits)
+    └── stores/           # Store Zustand UI (thème, menu mobile)
 ```
 
-## Environment Variables
+## Variables d'Environnement
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `VITE_API_URL` | `http://localhost:4000` | Backend API base URL |
+| Variable | Défaut | Description |
+|----------|--------|-------------|
+| `VITE_API_URL` | `http://localhost:4000` | URL de base de l'API backend |
 
-Create a `.env` file in the `frontend/` directory to override defaults:
+Créez un fichier `.env` dans le répertoire `frontend/` pour remplacer les valeurs par défaut :
 
 ```env
 VITE_API_URL=http://localhost:4000
 ```
 
-> Variables must be prefixed with `VITE_` to be exposed to the client.
+> Les variables doivent être préfixées par `VITE_` pour être exposées au client.
 
-## Path Aliases
+## Alias de Chemins
 
-`@/` maps to `./src/`, so you can import like:
+`@/` correspond à `./src/`, vous pouvez donc importer comme ceci :
 
 ```ts
 import { Button } from '@/components/ui/button';
 import { API_BASE_URL } from '@/lib/api-config';
 ```
 
-## Backend Integration
+## Intégration Backend
 
-The frontend communicates with the NestJS backend at the configured `VITE_API_URL`. For full functionality:
+Le frontend communique avec le backend NestJS via l'URL configurée `VITE_API_URL`. Pour une fonctionnalité complète :
 
-1. Start the backend: `cd ../backend && npm run start:dev`
-2. Seed the database: `npm run db:seed` (from `backend/`)
-3. Ensure `VITE_API_URL` points to the running backend
+1. Démarrez le backend : `cd ../backend && npm run start:dev`
+2. Insérez les données de test : `npm run db:seed` (depuis `backend/`)
+3. Assurez-vous que `VITE_API_URL` pointe vers le backend en cours d'exécution
 
-When the API is unavailable, the app gracefully falls back to local mock data.
+Lorsque l'API est injoignable, le tableau de bord affiche des données de démonstration signalées par un bandeau. La création d'alerte échoue alors avec un message d'erreur.
