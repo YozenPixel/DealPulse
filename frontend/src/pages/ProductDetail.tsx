@@ -274,16 +274,16 @@ export default function ProductDetail() {
                               {product.price === null ? t.detail.noCurrentPrice : formatPrice(product.price, locale)}
                             </span>
                             {stats && stats.savingsAmount > 0 && (
-                              <span className="text-base text-zinc-400 line-through tabular-nums">
-                                {formatPrice(stats.maxPrice, locale)}
-                              </span>
-                            )}
-                            {stats && stats.savingsAmount > 0 && (
-                              <span className="rounded-lg bg-[var(--deal-drop-soft)] px-2.5 py-1 text-xs font-semibold tabular-nums text-[var(--deal-drop)]">
-                                {formatMessage(t.product.saveBadge, {
-                                  amount: formatPrice(stats.savingsAmount, locale),
-                                })}
-                              </span>
+                              <>
+                                <span className="text-base text-zinc-400 line-through tabular-nums">
+                                  {formatPrice(stats.maxPrice, locale)}
+                                </span>
+                                <span className="rounded-lg bg-[var(--deal-drop-soft)] px-2.5 py-1 text-xs font-semibold tabular-nums text-[var(--deal-drop)]">
+                                  {formatMessage(t.product.saveBadge, {
+                                    amount: formatPrice(stats.savingsAmount, locale),
+                                  })}
+                                </span>
+                              </>
                             )}
                           </div>
 

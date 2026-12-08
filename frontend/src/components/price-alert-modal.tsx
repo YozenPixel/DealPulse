@@ -7,7 +7,7 @@ import { formatPrice } from '@/lib/format';
 import { useTranslations } from '@/stores/ui-store';
 
 interface PriceAlertModalProps {
-  product: AlertProduct | null;
+  product: AlertProduct;
   open: boolean;
   onClose: () => void;
 }
@@ -33,7 +33,7 @@ export function PriceAlertModal({ product, open, onClose }: PriceAlertModalProps
       dialog.showModal();
       setStatus('idle');
       setMessage('');
-      setTargetPrice(product?.price != null ? String(product.price) : '');
+      setTargetPrice(product.price === null ? '' : String(product.price));
     } else if (dialog.open) {
       dialog.close();
     }
@@ -54,8 +54,6 @@ export function PriceAlertModal({ product, open, onClose }: PriceAlertModalProps
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!product) return;
-
     setStatus('loading');
     try {
       const result = await createPriceAlert({
@@ -84,14 +82,12 @@ export function PriceAlertModal({ product, open, onClose }: PriceAlertModalProps
             <h2 id={titleId} className="text-base font-bold text-foreground">
               {t.alertModal.title}
             </h2>
-            {product && (
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                {product.name} · {t.alertModal.currentPrice}{' '}
-                <span className="font-semibold tabular-nums text-foreground">
-                  {product.price === null ? t.detail.noCurrentPrice : formatPrice(product.price, locale)}
-                </span>
-              </p>
-            )}
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              {product.name} · {t.alertModal.currentPrice}{' '}
+              <span className="font-semibold tabular-nums text-foreground">
+                {product.price === null ? t.detail.noCurrentPrice : formatPrice(product.price, locale)}
+              </span>
+            </p>
           </div>
           <Button
             type="button"

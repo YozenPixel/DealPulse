@@ -53,9 +53,9 @@ export function sanitizeImageUrl(url: string | null | undefined): string | null 
   return sanitizeHttpUrl(url);
 }
 
-export type BuyingVerdictLevel = 'lowest' | 'good' | 'average' | 'high' | 'insufficient';
+type BuyingVerdictLevel = 'lowest' | 'good' | 'average' | 'high' | 'insufficient';
 
-export interface BuyingVerdict {
+interface BuyingVerdict {
   level: BuyingVerdictLevel;
   vsAvgPct: number;
 }
@@ -90,7 +90,7 @@ export function computeBuyingVerdict(
   return { level: 'average', vsAvgPct };
 }
 
-export interface PriceStats {
+interface PriceStats {
   minPrice: number;
   maxPrice: number;
   avgPrice: number;

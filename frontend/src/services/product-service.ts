@@ -17,20 +17,20 @@ export class ProductFetchError extends Error {
   }
 }
 
-export interface FetchProductsParams {
+interface FetchProductsParams {
   page?: number;
   limit?: number;
   search?: string;
   category?: string;
 }
 
-export interface ProductsResult {
+interface ProductsResult {
   products: Product[];
   source: 'api' | 'mock';
   pagination?: Pagination;
 }
 
-export interface ProductDetailResult {
+interface ProductDetailResult {
   product: ProductDetail;
   source: 'api' | 'mock';
 }
